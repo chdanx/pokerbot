@@ -7,15 +7,22 @@ import time
 import base64
 import secrets
 from datetime import date, datetime, timedelta
-from urllib.parse import parse_qsl
+from functools import lru_cache
+from urllib.parse import parse_qsl, quote
+from urllib.request import urlopen
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, or_
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, joinedload, selectinload
 
-from database import City, GamePlayerRebuy, Player, PokerGame, Room, RoomMember, SeasonMetadata, get_session, init_db
+from database import (
+    PODIUM_FIELDS, City, GamePlayerRebuy, Player, PlayerLinkRequest, PokerGame,
+    Room, RoomMember, SeasonMetadata, TelegramProfile, archive_player_id, get_session, init_db,
+)
 
 FIRST_SEASON_START = date(2025, 1, 1)
 FIRST_SEASON_END = date(2025, 5, 31)
@@ -32,8 +39,13 @@ app.add_middleware(
 )
 
 
+@lru_cache(maxsize=1)
+def api_engine():
+    return init_db()
+
+
 def db_session():
-    session = get_session(init_db())
+    session = get_session(api_engine())
     try:
         yield session
     finally:
@@ -47,7 +59,10 @@ def telegram_user(x_telegram_init_data: str = Header(...)) -> dict:
         raise HTTPException(500, "TELEGRAM_BOT_TOKEN is not configured")
     values = dict(parse_qsl(x_telegram_init_data, keep_blank_values=True))
     received_hash = values.pop("hash", None)
-    auth_date = int(values.get("auth_date", "0"))
+    try:
+        auth_date = int(values.get("auth_date", "0"))
+    except ValueError as error:
+        raise HTTPException(401, "Invalid Telegram session") from error
     if not received_hash or not auth_date or abs(time.time() - auth_date) > 86_400:
         raise HTTPException(401, "Telegram session has expired")
     check_string = "\n".join(f"{key}={value}" for key, value in sorted(values.items()))
@@ -56,14 +71,17 @@ def telegram_user(x_telegram_init_data: str = Header(...)) -> dict:
     if not hmac.compare_digest(expected_hash, received_hash):
         raise HTTPException(401, "Invalid Telegram session")
     try:
-        return json.loads(values["user"])
-    except (KeyError, json.JSONDecodeError) as error:
+        user = json.loads(values["user"])
+        if not isinstance(user, dict):
+            raise ValueError
+        return {**user, "auth_date": auth_date}
+    except (KeyError, ValueError) as error:
         raise HTTPException(401, "Telegram user is missing") from error
 
 
 def telegram_id(user: dict) -> str:
     user_id = user.get("id")
-    if user_id is None:
+    if type(user_id) is not int or user_id < 1:
         raise HTTPException(401, "Telegram user id is missing")
     return str(user_id)
 
@@ -79,6 +97,105 @@ def room_access(
     if not room:
         raise HTTPException(404, "Комната не найдена")
     return room, member
+
+
+def require_owner(access):
+    if access[1].role != "owner":
+        raise HTTPException(403, "Действие доступно владельцу комнаты")
+
+
+def sync_profile(session: Session, user: dict) -> TelegramProfile:
+    user_id = telegram_id(user)
+    auth_date = user["auth_date"]
+    profile = session.get(TelegramProfile, user_id)
+    if profile is not None and profile.auth_date >= auth_date:
+        return profile
+    name = " ".join(str(user.get(field) or "").strip() for field in ("first_name", "last_name")).strip()
+    values = {"name": name or "Пользователь Telegram", "username": user.get("username") or None, "auth_date": auth_date}
+    query = insert(TelegramProfile).values(telegram_id=user_id, **values)
+    session.execute(query.on_conflict_do_update(
+        index_elements=[TelegramProfile.telegram_id], set_=values, where=TelegramProfile.auth_date < auth_date,
+    ))
+    session.commit()
+    return session.get(TelegramProfile, user_id)
+
+
+def telegram_json(url: str) -> dict:
+    with urlopen(url, timeout=4) as response:
+        result = json.load(response)
+    if not result.get("ok"):
+        raise ValueError("Telegram API request failed")
+    return result["result"]
+
+
+def refresh_avatar(user_id: str):
+    if os.getenv("TELEGRAM_AVATAR_SYNC", "1") != "1":
+        return
+    with get_session(api_engine()) as session:
+        now = int(time.time())
+        updated = session.query(TelegramProfile).filter(
+            TelegramProfile.telegram_id == user_id,
+            or_(TelegramProfile.avatar_checked_at.is_(None), TelegramProfile.avatar_checked_at < now - 900),
+        ).update({TelegramProfile.avatar_checked_at: now})
+        session.commit()
+        if not updated:
+            return
+        token = os.environ["TELEGRAM_BOT_TOKEN"]
+        api_url = f"https://api.telegram.org/bot{token}"
+        try:
+            photos = telegram_json(f"{api_url}/getUserProfilePhotos?user_id={user_id}&limit=1")["photos"]
+            data = None
+            if photos:
+                photo = next((size for size in photos[0] if size["width"] >= 120), photos[0][-1])
+                file = telegram_json(f"{api_url}/getFile?file_id={quote(photo['file_id'], safe='')}")
+                with urlopen(f"https://api.telegram.org/file/bot{token}/{quote(file['file_path'])}", timeout=4) as response:
+                    data = response.read(256 * 1024 + 1)
+                if len(data) > 256 * 1024 or not data.startswith(b"\xff\xd8\xff"):
+                    return
+        except (OSError, ValueError, KeyError, IndexError):
+            return
+        profile = session.get(TelegramProfile, user_id)
+        if profile.avatar_data != data:
+            profile.avatar_data = data
+            profile.avatar_version = secrets.token_urlsafe(18) if data else None
+            session.commit()
+
+
+def public_profile(profile: TelegramProfile | None) -> dict | None:
+    if profile is None:
+        return None
+    return {
+        "name": profile.name, "username": profile.username,
+        "avatar_url": f"/api/profiles/{profile.avatar_version}/avatar" if profile.avatar_version else None,
+    }
+
+
+def room_players(session: Session, room_id: int) -> list[dict]:
+    rows = session.query(Player, TelegramProfile, RoomMember.player_id).outerjoin(
+        RoomMember, (RoomMember.player_id == Player.id) & (RoomMember.room_id == Player.room_id),
+    ).outerjoin(TelegramProfile, TelegramProfile.telegram_id == RoomMember.telegram_id).filter(
+        Player.room_id == room_id,
+    ).order_by(Player.name).all()
+    return [{"id": player.id, "name": player.name, "linked": linked is not None, "telegram": public_profile(profile)}
+            for player, profile, linked in rows]
+
+
+def link_request_dict(item: PlayerLinkRequest) -> dict:
+    return {"id": item.id, "status": item.status, "player_id": item.player_id,
+            "name": item.player.name if item.player else item.new_name, "telegram": public_profile(item.profile)}
+
+
+class PlayerLinkPayload(BaseModel):
+    player_id: int | None = Field(default=None, gt=0)
+    new_name: str | None = Field(default=None, max_length=120)
+
+
+class ArchivePlayerPayload(BaseModel):
+    player_id: int | None = Field(gt=0)
+
+
+class LastRoomPayload(BaseModel):
+    room_id: int = Field(gt=0)
 
 
 class GamePayload(BaseModel):
@@ -197,7 +314,30 @@ def winning_payout_order(game: PokerGame) -> tuple[float, date, int]:
     return amount if amount is not None else -1, game.date, game.id
 
 
-def game_dict(game: PokerGame, detailed: bool = False) -> dict:
+def archive_names(session: Session, room_id: int) -> dict[str, int | None]:
+    matches = {}
+    for player_id, name in session.query(Player.id, Player.name).filter_by(room_id=room_id):
+        key = name.strip().casefold()
+        matches[key] = None if key in matches else player_id
+    return matches
+
+
+def game_podium_ids(game: PokerGame, names: dict[str, int | None]) -> dict[str, int | None]:
+    ids = {field: getattr(game, f"{field}_player_id") for field in PODIUM_FIELDS}
+    for field in PODIUM_FIELDS:
+        name = getattr(game, field)
+        if game.is_archive and name and ids[field] is None:
+            player_id = names.get(name.strip().casefold())
+            if player_id is not None and player_id not in ids.values():
+                ids[field] = player_id
+    return ids
+
+
+def archive_place_needs_review(name: str, player_id: int | None, names: dict[str, int | None]) -> bool:
+    return player_id is None or names.get(name.strip().casefold()) != player_id
+
+
+def game_dict(game: PokerGame, detailed: bool = False, *, names: dict[str, int | None] | None = None) -> dict:
     winner_payout, second_place_payout = game_payouts(game)
     result = {
         "id": game.id, "date": game.date.isoformat(), "city": game.city,
@@ -212,9 +352,21 @@ def game_dict(game: PokerGame, detailed: bool = False) -> dict:
         "is_archive": game.is_archive,
     }
     if detailed:
+        names = names or {}
         result["participants"] = sorted(player.name for player in game.players)
+        result["participant_ids"] = {player.name: player.id for player in game.players}
+        result["podium_player_ids"] = game_podium_ids(game, names)
+        result["archive_review_available"] = game.is_archive and any(
+            archive_place_needs_review(name, result["podium_player_ids"][field], names)
+            for field in PODIUM_FIELDS if (name := getattr(game, field))
+        )
         result["player_rebuys"] = {item.player.name: item.count for item in game.player_rebuys if item.count}
     return result
+
+
+def game_details_dict(game: PokerGame, session: Session) -> dict:
+    names = archive_names(session, game.room_id) if game.is_archive else None
+    return game_dict(game, detailed=True, names=names)
 
 
 def room_dict(room: Room, member: RoomMember) -> dict:
@@ -308,7 +460,7 @@ def rebuy_rankings(games: list[PokerGame]) -> dict:
             continue
         tracked_games += 1
         for player in game.players:
-            row = players.setdefault(player.id, {"name": player.name, "total": 0, "tracked_games": 0})
+            row = players.setdefault(player.id, {"player_id": player.id, "name": player.name, "total": 0, "tracked_games": 0})
             row["total"] += counts[player.id]
             row["tracked_games"] += 1
 
@@ -382,8 +534,9 @@ def season_leaderboard(games: list[PokerGame], annual: bool, minimum_games: int)
             podium = (game.winner, game.second_place, game.third_place)
             bonus = round((game.players_count - 2.7) ** 2)
             game_points = {name: base + bonus for name, base in zip(podium, PODIUM_POINTS) if name}
-        for name in {player.name for player in game.players}:
-            row = board.setdefault(name, {"name": name, "games": 0, "wins": 0, "seconds": 0, "points": 0})
+        for player in game.players:
+            name = player.name
+            row = board.setdefault(player.id, {"player_id": player.id, "name": name, "games": 0, "wins": 0, "seconds": 0, "points": 0})
             row["games"] += 1
             row["wins"] += name == game.winner
             row["seconds"] += name == game.second_place
@@ -423,12 +576,16 @@ def season_data(session: Session, start: date, room_id: int) -> dict:
     leaderboard = season_leaderboard(games, annual, minimum_games if is_finished else 0)
     archive_games = [game for game in games if game.is_archive]
     archive_results: dict[str, dict] = {}
+    archive_player_ids: dict[str, set] = {}
+    names = archive_names(session, room_id) if archive_games else {}
     for game in archive_games:
         winner_payout, second_payout = game_payouts(game)
-        for name, place, payout, amount in (
-            (game.winner, "wins", "bank_won", winner_payout),
-            (game.second_place, "seconds", "second_place_payout", second_payout),
+        podium = game_podium_ids(game, names)
+        for name, player_id, place, payout, amount in (
+            (game.winner, podium["winner"], "wins", "bank_won", winner_payout),
+            (game.second_place, podium["second_place"], "seconds", "second_place_payout", second_payout),
         ):
+            archive_player_ids.setdefault(name, set()).add(player_id)
             result = archive_results.setdefault(name, {
                 "name": name, "wins": 0, "seconds": 0, "bank_won": 0, "second_place_payout": 0, "unknown_payouts": 0,
             })
@@ -439,6 +596,8 @@ def season_data(session: Session, start: date, room_id: int) -> dict:
                 result[payout] = round(result[payout] + amount, 2)
     for result in archive_results.values():
         result["top2"] = result["wins"] + result["seconds"]
+        ids = archive_player_ids[result["name"]]
+        result["player_id"] = next(iter(ids)) if len(ids) == 1 else None
     archive_results_list = sorted(archive_results.values(), key=lambda item: (-item["wins"], -item["seconds"], item["name"]))
     first_game_date = min((game.date for game in games), default=None)
     metadata = session.get(SeasonMetadata, {"room_id": room_id, "start": start})
@@ -491,8 +650,9 @@ def save_game(payload: GamePayload, session: Session, room_id: int, game: PokerG
         session.add(city)
     game = game or PokerGame(room_id=room_id)
     game.date, game.city, game.players_count = payload.date, city.name, payload.players_count
-    game.winner, game.second_place = payload.winner, payload.second_place
-    game.third_place = payload.third_place
+    old_podium = {field: (getattr(game, field), getattr(game, f"{field}_player_id")) for field in PODIUM_FIELDS}
+    for field in PODIUM_FIELDS:
+        setattr(game, field, getattr(payload, field))
     game.rebuys, game.buyin, game.big_blind = payload.rebuys, payload.buyin, payload.big_blind
     game.was_hookah = payload.was_hookah
     game.beer_liters = payload.beer_liters
@@ -510,6 +670,15 @@ def save_game(payload: GamePayload, session: Session, room_id: int, game: PokerG
             session.add(player)
         game.players.append(player)
         players_by_name[name] = player
+    session.flush()
+    for field in PODIUM_FIELDS:
+        name = getattr(payload, field)
+        player = players_by_name.get(name)
+        player_id = player.id if player else None
+        if payload.is_archive and name:
+            old_name, old_id = old_podium[field]
+            player_id = old_id if old_name == name and old_id else archive_player_id(session, room_id, name)
+        setattr(game, f"{field}_player_id", player_id)
     for name, count in payload.player_rebuys.items():
         player = players_by_name[name]
         existing = old_rebuys.pop(player.id, None)
@@ -530,9 +699,194 @@ def health():
 
 
 @app.get("/api/rooms")
-def rooms(user: dict = Depends(telegram_user), session: Session = Depends(db_session)):
+def rooms(background: BackgroundTasks, user: dict = Depends(telegram_user), session: Session = Depends(db_session)):
+    profile = sync_profile(session, user)
+    if not profile.avatar_checked_at or profile.avatar_checked_at < time.time() - 900:
+        background.add_task(refresh_avatar, profile.telegram_id)
     members = session.query(RoomMember).filter_by(telegram_id=telegram_id(user)).all()
     return [room_dict(member.room, member) for member in members]
+
+
+@app.get("/api/me")
+def me(user: dict = Depends(telegram_user), session: Session = Depends(db_session)):
+    profile = sync_profile(session, user)
+    return {"last_room_id": profile.last_room_id, "name": profile.name}
+
+
+@app.put("/api/me/last-room", status_code=204)
+def set_last_room(payload: LastRoomPayload, user: dict = Depends(telegram_user), session: Session = Depends(db_session)):
+    if not session.get(RoomMember, (payload.room_id, telegram_id(user))):
+        raise HTTPException(403, "Нет доступа к этой комнате")
+    profile = sync_profile(session, user)
+    profile.last_room_id = payload.room_id
+    session.commit()
+
+
+@app.get("/api/profiles/{version}/avatar")
+def profile_avatar(version: str, access: tuple[Room, RoomMember] = Depends(room_access), session: Session = Depends(db_session)):
+    room, member = access
+    visible = or_(RoomMember.player_id.is_not(None), RoomMember.telegram_id == member.telegram_id)
+    if member.role == "owner":
+        pending_ids = session.query(PlayerLinkRequest.telegram_id).filter_by(room_id=room.id, status="pending")
+        visible = or_(visible, RoomMember.telegram_id.in_(pending_ids))
+    profile = session.query(TelegramProfile).join(RoomMember, RoomMember.telegram_id == TelegramProfile.telegram_id).filter(
+        RoomMember.room_id == room.id, TelegramProfile.avatar_version == version, visible,
+    ).one_or_none()
+    if not profile or not profile.avatar_data:
+        raise HTTPException(404, "Аватар недоступен")
+    return Response(content=profile.avatar_data, media_type="image/jpeg", headers={
+        "Cache-Control": "private, max-age=300", "Vary": "X-Room-Id, X-Telegram-Init-Data",
+    })
+
+
+@app.get("/api/player-links")
+def player_links(access: tuple[Room, RoomMember] = Depends(room_access), session: Session = Depends(db_session)):
+    room, member = access
+    requests = session.query(PlayerLinkRequest).filter_by(room_id=room.id).options(
+        joinedload(PlayerLinkRequest.player), joinedload(PlayerLinkRequest.profile),
+    )
+    mine = requests.filter_by(telegram_id=member.telegram_id).order_by(PlayerLinkRequest.id.desc()).first()
+    pending = requests.filter_by(status="pending").order_by(PlayerLinkRequest.id).all() if member.role == "owner" else []
+    return {
+        "request": link_request_dict(mine) if mine else None,
+        "requests": [link_request_dict(item) for item in pending],
+    }
+
+
+def player_unavailable(session: Session, player_id: int) -> bool:
+    return session.query(RoomMember.player_id).filter_by(player_id=player_id).first() is not None
+
+
+def check_new_player_name(session: Session, room_id: int, name: str):
+    duplicate = session.query(Player.id).filter(
+        Player.room_id == room_id, func.unicode_casefold(Player.name) == name.casefold(),
+    ).first()
+    if duplicate:
+        raise HTTPException(409, "Игрок с таким именем уже есть. Выберите его карточку.")
+
+
+@app.post("/api/player-links", status_code=201)
+def request_player_link(payload: PlayerLinkPayload, access: tuple[Room, RoomMember] = Depends(room_access),
+                        user: dict = Depends(telegram_user), session: Session = Depends(db_session)):
+    room_id, user_id = access[0].id, access[1].telegram_id
+    sync_profile(session, user)
+    session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    member = session.get(RoomMember, (room_id, user_id), populate_existing=True)
+    if member.player_id is not None:
+        raise HTTPException(409, "У вас уже есть карточка в этой комнате")
+    name = (payload.new_name or "").strip()
+    if bool(payload.player_id) == bool(name):
+        raise HTTPException(422, "Выберите карточку или укажите имя нового игрока")
+    if payload.player_id:
+        if not session.query(Player.id).filter_by(id=payload.player_id, room_id=room_id).first():
+            raise HTTPException(404, "Игрок не найден")
+        if player_unavailable(session, payload.player_id):
+            raise HTTPException(409, "Карточка уже привязана")
+    else:
+        check_new_player_name(session, room_id, name)
+    item = PlayerLinkRequest(room_id=room_id, telegram_id=user_id, player_id=payload.player_id, new_name=name or None)
+    session.add(item)
+    try:
+        session.commit()
+    except IntegrityError as error:
+        raise HTTPException(409, "У вас уже есть заявка на рассмотрении") from error
+    return link_request_dict(item)
+
+
+@app.delete("/api/player-links/pending", status_code=204)
+def cancel_player_link(access: tuple[Room, RoomMember] = Depends(room_access), session: Session = Depends(db_session)):
+    session.query(PlayerLinkRequest).filter_by(
+        room_id=access[0].id, telegram_id=access[1].telegram_id, status="pending",
+    ).update({"status": "cancelled"})
+    session.commit()
+
+
+@app.post("/api/player-links/{request_id}/{decision}", status_code=204)
+def decide_player_link(request_id: int, decision: str, access: tuple[Room, RoomMember] = Depends(room_access),
+                       session: Session = Depends(db_session)):
+    require_owner(access)
+    if decision not in ("approve", "reject"):
+        raise HTTPException(404, "Действие не найдено")
+    session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    item = session.query(PlayerLinkRequest).filter_by(id=request_id, room_id=access[0].id).one_or_none()
+    if not item:
+        raise HTTPException(404, "Заявка не найдена")
+    if item.status != "pending":
+        raise HTTPException(409, "Заявка уже обработана")
+    if decision == "reject":
+        item.status = "rejected"
+        session.commit()
+        return
+    member = session.get(RoomMember, (item.room_id, item.telegram_id))
+    if not member or member.player_id is not None:
+        raise HTTPException(409, "Участник недоступен или уже привязан")
+    if item.player_id:
+        if not item.player or item.player.room_id != item.room_id:
+            raise HTTPException(404, "Игрок не найден")
+        if player_unavailable(session, item.player_id):
+            raise HTTPException(409, "Карточка уже привязана")
+    else:
+        check_new_player_name(session, item.room_id, item.new_name)
+        item.player = Player(room_id=item.room_id, name=item.new_name)
+        session.flush()
+    member.player_id = item.player_id
+    item.status = "approved"
+    session.commit()
+
+
+@app.delete("/api/player-links/players/{player_id}", status_code=204)
+def unlink_player(player_id: int, access: tuple[Room, RoomMember] = Depends(room_access), session: Session = Depends(db_session)):
+    require_owner(access)
+    member = session.query(RoomMember).filter_by(room_id=access[0].id, player_id=player_id).one_or_none()
+    if member:
+        member.player_id = None
+        session.query(PlayerLinkRequest).filter_by(
+            room_id=member.room_id, telegram_id=member.telegram_id, status="approved",
+        ).update({"status": "unlinked"})
+        session.commit()
+
+
+@app.get("/api/archive-player-links")
+def archive_players(game_id: int | None = None, access: tuple[Room, RoomMember] = Depends(room_access),
+                    session: Session = Depends(db_session)):
+    require_owner(access)
+    query = session.query(PokerGame).filter_by(room_id=access[0].id, is_archive=True)
+    if game_id is not None:
+        query = query.filter(PokerGame.id == game_id)
+    else:
+        query = query.filter(or_(*(
+            getattr(PokerGame, field).is_not(None) & getattr(PokerGame, f"{field}_player_id").is_(None)
+            for field in PODIUM_FIELDS
+        )))
+    games = query.order_by(PokerGame.date.desc(), PokerGame.id.desc()).all()
+    names = archive_names(session, access[0].id) if games else {}
+    review = []
+    for game in games:
+        podium = game_podium_ids(game, names)
+        for field in PODIUM_FIELDS:
+            name, player_id = getattr(game, field), podium[field]
+            if name and (player_id is None or (game_id is not None and archive_place_needs_review(name, player_id, names))):
+                review.append({"game_id": game.id, "date": game.date.isoformat(), "city": game.city,
+                               "place": field, "name": name, "player_id": player_id})
+    return review
+
+
+@app.put("/api/archive-player-links/{game_id}/{place}", status_code=204)
+def update_archive_player(game_id: int, place: str, payload: ArchivePlayerPayload,
+                          access: tuple[Room, RoomMember] = Depends(room_access), session: Session = Depends(db_session)):
+    require_owner(access)
+    session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    game = session.query(PokerGame).filter_by(id=game_id, room_id=access[0].id, is_archive=True).one_or_none()
+    if place not in PODIUM_FIELDS or not game or not getattr(game, place):
+        raise HTTPException(404, "Архивный результат не найден")
+    if payload.player_id is not None:
+        if not session.query(Player.id).filter_by(id=payload.player_id, room_id=game.room_id).first():
+            raise HTTPException(404, "Игрок не найден")
+        podium = game_podium_ids(game, archive_names(session, game.room_id))
+        if any(payload.player_id == podium[other] for other in PODIUM_FIELDS if other != place):
+            raise HTTPException(409, "Этот игрок уже указан на другом месте")
+    setattr(game, f"{place}_player_id", payload.player_id)
+    session.commit()
 
 
 @app.post("/api/rooms", status_code=201)
@@ -579,14 +933,15 @@ def rotate_room_code(room_id: int, access: tuple[Room, RoomMember] = Depends(roo
 def bootstrap(access: tuple[Room, RoomMember] = Depends(room_access), session: Session = Depends(db_session)):
     room_id = access[0].id
     games = session.query(PokerGame).filter_by(room_id=room_id).order_by(PokerGame.date.desc(), PokerGame.id.desc()).limit(5).all()
-    players = session.query(Player).filter_by(room_id=room_id).order_by(Player.name).all()
+    players = room_players(session, room_id)
     stats_games = session.query(PokerGame).filter(PokerGame.room_id == room_id, PokerGame.is_archive.is_(False))
     total_games = stats_games.with_entities(func.count(PokerGame.id)).scalar() or 0
     total_bank = stats_games.with_entities(func.coalesce(func.sum(PokerGame.bank), 0)).scalar()
     leaders = stats_games.with_entities(PokerGame.winner, func.count(PokerGame.id).label("wins")).group_by(PokerGame.winner).order_by(func.count(PokerGame.id).desc()).limit(3).all()
     current_start = season_start_for(date.today())
     previous_start = previous_season_start(current_start)
-    return {"recent_games": [game_dict(game) for game in games], "players": [player.name for player in players],
+    return {"recent_games": [game_dict(game) for game in games], "players": [player["name"] for player in players],
+            "player_profiles": players, "my_player_id": access[1].player_id,
             "season_periods": {
                 "current": {"date_from": current_start.isoformat(), "date_to": season_end_for(current_start).isoformat()},
                 "previous": {"date_from": "" if previous_start == FIRST_SEASON_START else previous_start.isoformat(),
@@ -637,12 +992,12 @@ def game(game_id: int, access: tuple[Room, RoomMember] = Depends(room_access), s
     item = session.query(PokerGame).filter_by(id=game_id, room_id=access[0].id).one_or_none()
     if not item:
         raise HTTPException(404, "Игра не найдена")
-    return game_dict(item, detailed=True)
+    return game_details_dict(item, session)
 
 
 @app.post("/api/games", status_code=201)
 def create_game(payload: GamePayload, access: tuple[Room, RoomMember] = Depends(room_access), session: Session = Depends(db_session)):
-    return game_dict(save_game(payload, session, access[0].id), detailed=True)
+    return game_details_dict(save_game(payload, session, access[0].id), session)
 
 
 @app.put("/api/games/{game_id}")
@@ -650,7 +1005,7 @@ def update_game(game_id: int, payload: GamePayload, access: tuple[Room, RoomMemb
     item = session.query(PokerGame).filter_by(id=game_id, room_id=access[0].id).one_or_none()
     if not item:
         raise HTTPException(404, "Игра не найдена")
-    return game_dict(save_game(payload, session, access[0].id, item), detailed=True)
+    return game_details_dict(save_game(payload, session, access[0].id, item), session)
 
 
 @app.delete("/api/games/{game_id}", status_code=204)
@@ -682,7 +1037,21 @@ def player_stats(name: str, date_from: date | None = None, date_to: date | None 
     player = session.query(Player).filter_by(room_id=room_id, name=name).one_or_none()
     if not player:
         raise HTTPException(404, "Игрок не найден")
-    all_games = stats_game_query(session, room_id).filter(PokerGame.players.any(Player.id == player.id)).order_by(
+    return player_stats_data(session, player, date_from, date_to)
+
+
+@app.get("/api/me/player-stats")
+def my_player_stats(access: tuple[Room, RoomMember] = Depends(room_access), session: Session = Depends(db_session)):
+    room, member = access
+    player = session.query(Player).filter_by(room_id=room.id, id=member.player_id).one_or_none()
+    if not player:
+        raise HTTPException(404, "У вас нет привязанной карточки в этой комнате")
+    return player_stats_data(session, player)
+
+
+def player_stats_data(session: Session, player: Player, date_from: date | None = None, date_to: date | None = None):
+    name = player.name
+    all_games = stats_game_query(session, player.room_id).filter(PokerGame.players.any(Player.id == player.id)).order_by(
         PokerGame.date.desc(), PokerGame.id.desc(),
     ).all()
     games = [game for game in all_games if (not date_from or game.date >= date_from) and (not date_to or game.date <= date_to)]
@@ -695,7 +1064,7 @@ def player_stats(name: str, date_from: date | None = None, date_to: date | None 
     largest_win = max((game for game in games if game.winner == name), key=winning_payout_order, default=None)
     if largest_win and game_payouts(largest_win)[0] is None:
         largest_win = None
-    return {"name": name, **player_summary(name, games), "recent_games": [game_dict(game) for game in games[:8]],
+    return {"player_id": player.id, "name": name, **player_summary(name, games), "recent_games": [game_dict(game) for game in games[:8]],
             "personal_rebuys": player_rebuy_stats(player, games),
             "largest_win": game_dict(largest_win) if largest_win else None,
             "season_comparison": {"current": player_summary(name, season_games), "previous": player_summary(name, previous_games),

@@ -1,0 +1,140 @@
+.telegram-profile-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  margin: 16px 0 0;
+  padding: 11px 14px;
+  border: 1px solid var(--line, #34343b);
+  border-radius: 12px;
+  background: #1c1c22;
+  color: inherit;
+  text-align: left;
+}
+
+.telegram-profile-entry > span:last-child {
+  flex-shrink: 0;
+  font-size: .85rem;
+}
+
+.telegram-profile-entry + .home-actions {
+  margin-top: 12px;
+}
+
+.player-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.player-identity-text {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.telegram-avatar {
+  width: 1.65rem;
+  height: 1.65rem;
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 50%;
+  background: #30292d;
+  color: #d7bec2;
+}
+
+.telegram-avatar img {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  object-fit: cover;
+}
+
+.telegram-handle, .telegram-panel-row > small {
+  color: var(--muted, #a4a4b0);
+  font-size: .78rem;
+  font-weight: 400;
+}
+
+.player-identity .telegram-self {
+  display: inline-block;
+  margin-inline-start: .35rem;
+  font-size: .63rem;
+  color: #d7bcff;
+}
+
+.telegram-game-players {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  list-style: none;
+  padding: 0;
+}
+
+.telegram-game-players li, .telegram-panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.telegram-panel-row {
+  display: grid;
+  gap: 10px;
+  padding: 12px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, .12);
+}
+
+.telegram-panel-row p {
+  margin: 0;
+}
+
+.telegram-panel h3 {
+  margin: 16px 0 6px;
+}
+
+.telegram-panel-actions .primary,
+.telegram-panel-row .primary {
+  margin-top: 0;
+  justify-content: center;
+}
+
+.telegram-panel-actions button:not(.primary),
+.telegram-panel-row button:not(.primary),
+.telegram-panel > button:not(.primary),
+.telegram-archive-action {
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--line, #34343b);
+  border-radius: 10px;
+  background: #222229;
+  color: inherit;
+}
+
+.telegram-panel-row > button:not(.primary) {
+  justify-self: start;
+}
+
+.telegram-panel-row label {
+  display: grid;
+  gap: 6px;
+}
+
+.telegram-archive-action {
+  margin-bottom: 10px;
+}
+
+.telegram-panel .profile {
+  margin-top: 12px;
+}
+
+.room-selection-error {
+  text-align: center;
+}

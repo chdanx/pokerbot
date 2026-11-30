@@ -3,7 +3,7 @@
 
 .period-shortcuts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .period-shortcuts button {
-  min-height: 38px; padding: 5px 9px; border-radius: 8px;
+  min-height: 44px; padding: 5px 9px; border-radius: 8px;
   background: #29242a; color: #f0e6eb; font-size: 13px;
 }
 
@@ -11,7 +11,7 @@
 .rebuy-podium .section-title { justify-content: center; margin: 0 0 7px; }
 .rebuy-podium h3 { font-size: 16px; }
 .rebuy-podium .segments { width: min(100%, 206px); margin: 0 auto; gap: 2px; padding: 3px; }
-.rebuy-podium .segments button { min-height: 34px; padding: 0 7px; font-size: 12px; }
+.rebuy-podium .segments button { padding: 0 7px; font-size: 12px; }
 .rebuy-podium .empty { padding: 18px 8px; }
 .competition-podium {
   list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -25,8 +25,17 @@
   width: 100%; display: grid; justify-items: center; gap: 3px; padding: 0;
   background: transparent; color: #f7f3f2; text-align: center;
 }
-.podium-crown, .podium-title { color: var(--podium-color); }
+.podium-title { color: var(--podium-color); }
 .podium-name { font-size: 12px; line-height: 1.2; padding-inline: 2px; hyphens: auto; overflow-wrap: anywhere; max-width: 100%; }
+.podium-name .player-identity { display: grid; justify-items: center; gap: 5px; }
+.podium-name .telegram-avatar { width: 30px; height: 30px; }
+.podium-name .player-identity-text > span,
+.city-leader-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
 .podium-title, .podium-games { font-size: 10px; line-height: 1.15; padding-inline: 2px; }
 .podium-score { font-size: 17px; font-variant-numeric: tabular-nums; }
 .podium-step {
@@ -36,7 +45,19 @@
   font-size: 20px; font-weight: 750; line-height: 1;
 }
 .season-expanded .season-ranking-heading, .stats-heading, .stats-subheading, .profile > h2 { text-align: center; justify-content: center; }
-.stats-extras, .stats-heading ~ .chips { justify-content: center; }
+.stats-heading ~ .chips { justify-content: center; }
+.stats-extras { justify-content: center; gap: 6px 12px; margin: 12px 0 16px; }
+.stats-extras .quiet-stat { color: var(--muted); line-height: 1.35; }
+.record small { line-height: 1.4; overflow-wrap: anywhere; }
+
+.city-list article {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .46fr);
+  gap: 8px; overflow-wrap: anywhere;
+}
+.city-list article > div > small { line-height: 1.35; }
+.city-list article > span { min-width: 0; }
+.city-leader-name { -webkit-line-clamp: 2; }
+.city-list article > span small { line-height: 1.35; }
 .horizontal-metrics {
   grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px;
 }
@@ -92,7 +113,6 @@
 @media (max-width: 360px) {
   .stats-heading { margin: 12px 0 8px; }
   .stats-heading h2 { font-size: 23px; }
-  .stats-tabs button { min-height: 36px; }
   .stats-period { margin: 8px 0; padding-block: 6px; }
   .rebuy-podium { margin-top: 12px; }
   .horizontal-metrics .metric { padding-inline: 3px; }

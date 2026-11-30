@@ -10,12 +10,11 @@ from datetime import datetime
 from pathlib import Path
 from xml.etree import ElementTree
 
-from database import City, PokerGame, get_session, init_db
+from database import PODIUM_FIELDS, City, PokerGame, archive_player_id, get_session, init_db
 
 NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 
-# Сокращения из исходной таблицы. Это только нормализация подписи результата:
-# архивная игра по-прежнему не получает связи с таблицей игроков.
+# Сокращения из исходной таблицы для нормализации подписи призового места.
 ARCHIVE_NAME_ALIASES = {
     "Даня Б": "Данила Бадецкий",
     "Слава Х": "Слава Харьков",
@@ -140,6 +139,9 @@ def main():
             return city
         for game, row, _ in converted:
             city = resolve_city(row)
+            for field in PODIUM_FIELDS:
+                if field in row and getattr(game, field) != row[field]:
+                    setattr(game, f"{field}_player_id", archive_player_id(session, args.room_id, row[field]))
             for key, value in row.items():
                 if key != "source":
                     setattr(game, key, city.name if key == "city" else value)
@@ -149,6 +151,8 @@ def main():
         for row in added:
             city = resolve_city(row)
             game_fields = {key: value for key, value in row.items() if key not in {"source", "city"}}
+            game_fields.update({f"{field}_player_id": archive_player_id(session, args.room_id, row.get(field))
+                                for field in PODIUM_FIELDS})
             session.add(PokerGame(room_id=args.room_id, city=city.name, is_archive=True, archive_source=row["source"], **game_fields))
         session.commit()
         print(f"Импорт завершён: добавлено {len(added)}, переведено в архив {len(converted)}.")

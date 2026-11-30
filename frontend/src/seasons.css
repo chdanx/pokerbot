@@ -84,8 +84,13 @@
 }
 
 .leaderboard-player-name {
+  flex: 1 1 8rem;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.leaderboard-player-name .player-identity-text {
+  flex: 0 1 auto;
 }
 
 .leaderboard-player-stats {
@@ -94,6 +99,7 @@
   flex-wrap: wrap;
   gap: 4px 7px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .leaderboard .leaderboard-games {

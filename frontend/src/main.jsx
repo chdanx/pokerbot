@@ -1,6 +1,6 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {BarChart3, CalendarDays, ChevronDown, Club, Cloud, Crown, Gamepad2, Pencil, Plus, Search, SlidersHorizontal, Trophy, Trash2, UserPlus, Users, X} from 'lucide-react';
+import {BarChart3, CalendarDays, ChevronDown, Club, Cloud, Crown, Gamepad2, Pencil, Plus, Search, SlidersHorizontal, Trophy, Trash2, UserPlus, UserRound, Users, X} from 'lucide-react';
 import './styles.css';
 import './enhancements.css';
 import './player-manager.css';
@@ -12,6 +12,7 @@ import './transitions.css';
 import './rooms.css';
 import './refinement.css';
 import './statistics.css';
+import './telegram-profiles.css';
 
 const tg = window.Telegram?.WebApp;
 const passLogo = '/pass-bot-logo.png';
@@ -27,7 +28,7 @@ const api = async (path, {roomId, ...options} = {}) => {
   }
   return response.status === 204 ? null : response.json();
 };
-function SecureImage({path, alt, roomId}) {
+function SecureImage({path, alt, roomId, fallback = <span className="image-placeholder" role="status">Фото сезона</span>}) {
   const [url, setUrl] = useState('');
   useEffect(() => {
     const controller = new AbortController();
@@ -45,8 +46,34 @@ function SecureImage({path, alt, roomId}) {
     }).catch(() => {});
     return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [path, roomId]);
-  return url ? <img src={url} alt={alt}/> : <span className="image-placeholder" role="status">Фото сезона</span>;
+  return url ? <img src={url} alt={alt} onError={() => setUrl('')}/> : fallback;
 }
+
+const PlayerDirectory = createContext(null);
+
+function Avatar({telegram}) {
+  const {roomId} = useContext(PlayerDirectory);
+  const path = telegram?.avatar_url;
+  const placeholder = <UserRound size={15}/>;
+  return <span className="telegram-avatar" aria-hidden="true">
+    {path ? <SecureImage key={path} path={path} roomId={roomId} alt="" fallback={placeholder}/> : placeholder}
+  </span>;
+}
+
+function PlayerIdentity({id, name, username = false, markMe = false}) {
+  const {players, ownId} = useContext(PlayerDirectory);
+  const player = players.get(id);
+  const displayName = name || player?.name;
+  if (!displayName) return null;
+  return <span className="player-identity">
+    <Avatar telegram={player?.telegram}/>
+    <span className="player-identity-text">
+      <span>{displayName}{markMe && id != null && id === ownId && <small className="telegram-self">Вы</small>}</span>
+      {username && player?.telegram?.username && <small className="telegram-handle">@{player.telegram.username}</small>}
+    </span>
+  </span>;
+}
+
 const formatMoney = (value) => new Intl.NumberFormat('ru-RU', {maximumFractionDigits: 0}).format(value) + ' ₽';
 const formatCompactCardBank = value => formatMoney(value).replace(/\s+/g, ' ');
 const formatPayout = value => value == null ? '—' : value.toLocaleString('ru-RU', {maximumFractionDigits: 2}) + ' ₽';
@@ -83,7 +110,8 @@ function useRequest(path, roomId, delay = 0, revision = 0) {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [path, roomId, delay, attempt, revision]);
   const current = path && result?.path === path && result.roomId === roomId && result.attempt === attempt && result.revision === revision ? result : {};
-  return {...current, retry: () => setAttempt(value => value + 1)};
+  const retry = useCallback(() => setAttempt(value => value + 1), []);
+  return {...current, retry};
 }
 
 function RequestStatus({request, label = 'Загружаем…'}) {
@@ -110,10 +138,13 @@ function useTelegramBack(handler, confirmClosing = false) {
 
 function App() {
   const request = useRequest('/rooms');
+  const profile = useRequest('/me');
   const [addedRooms, setAddedRooms] = useState([]);
-  const [selectedId, setSelectedId] = useState(() => Number(localStorage.getItem('poker-active-room')));
+  const [selectedId, setSelectedId] = useState(null);
   const [picker, setPicker] = useState(false);
   const [newCode, setNewCode] = useState(null);
+  const [selectionError, setSelectionError] = useState('');
+  const selectionWrite = useRef(Promise.resolve());
   useEffect(() => {
     tg?.ready?.();
     tg?.expand?.();
@@ -122,24 +153,33 @@ function App() {
     tg?.setBottomBarColor?.('#111114');
   }, []);
   const rooms = [...(request.data || []), ...addedRooms.filter(room => !request.data?.some(item => item.id === room.id))];
-  const room = rooms.find(item => item.id === selectedId);
+  const room = rooms.find(item => item.id === (selectedId ?? profile.data?.last_room_id)) ?? (rooms.length === 1 ? rooms[0] : null);
   function select(item) {
-    localStorage.setItem('poker-active-room', String(item.id));
     setSelectedId(item.id);
     setPicker(false);
+    setSelectionError('');
+    selectionWrite.current = selectionWrite.current.then(() =>
+      api('/me/last-room', {method: 'PUT', body: JSON.stringify({room_id: item.id})}),
+    ).catch(() => setSelectionError('Не удалось запомнить комнату. Выберите её ещё раз.'));
   }
   function add(item, code) {
     setAddedRooms(current => current.some(room => room.id === item.id) ? current : [...current, item]);
     if (code) setNewCode({roomId: item.id, code});
     select(item);
   }
-  if (!request.data) return (request.error ? <main className="center"><h1>PASS Stats</h1><RequestStatus request={request}/></main> : <LoadingScreen label="Проверяем доступ…"/>);
+  if (!request.data || !profile.data) {
+    const failed = request.error ? request : profile;
+    return failed.error ? <main className="center"><h1>PASS Stats</h1><RequestStatus request={failed}/></main> : <LoadingScreen label="Проверяем доступ…"/>;
+  }
   const gate = <RoomGate rooms={rooms} onSelect={select} onCreated={({room, code}) => add(room, code)} onJoined={add} onCancel={room ? () => setPicker(false) : null}/>;
   if (!room) return gate;
-  return <><div hidden={picker}><RoomScreen key={room.id} room={room} onSwitch={() => setPicker(true)} initialCode={newCode?.roomId === room.id ? newCode.code : ''} onDismissCode={() => setNewCode(null)}/></div>{picker && gate}</>;
+  return <><div hidden={picker}>
+    {selectionError && <p className="room-error room-selection-error" role="alert">{selectionError}</p>}
+    <RoomScreen key={room.id} room={room} accountName={profile.data.name} onSwitch={() => setPicker(true)} initialCode={newCode?.roomId === room.id ? newCode.code : ''} onDismissCode={() => setNewCode(null)}/>
+  </div>{picker && gate}</>;
 }
 
-function RoomScreen({room, onSwitch, initialCode, onDismissCode}) {
+function RoomScreen({room, accountName, onSwitch, initialCode, onDismissCode}) {
   const [data, setData] = useState(null);
   const [tab, setTab] = useState('home');
   const [form, setForm] = useState(null);
@@ -152,7 +192,31 @@ function RoomScreen({room, onSwitch, initialCode, onDismissCode}) {
   const [rotating, setRotating] = useState(false);
   const [historyVersion, setHistoryVersion] = useState(0);
   const [historyOptions, setHistoryOptions] = useState({search: '', filters: emptyFilters()});
+  const [profilePanel, setProfilePanel] = useState(null);
+  const [archiveGame, setArchiveGame] = useState(null);
   const bootstrap = useRequest('/bootstrap', room.id);
+  const links = useRequest('/player-links', room.id);
+  const directory = useMemo(() => ({
+    roomId: room.id, ownId: data?.my_player_id,
+    players: new Map(data?.player_profiles.map(player => [player.id, player])),
+    idsByName: new Map(data?.player_profiles.map(player => [player.name, player.id])),
+  }), [room.id, data]);
+  const {retry: reloadBootstrap} = bootstrap;
+  const {retry: reloadLinks} = links;
+  useEffect(() => {
+    function reloadProfile() {
+      if (document.visibilityState === 'visible') {
+        reloadBootstrap();
+        reloadLinks();
+      }
+    }
+    document.addEventListener('visibilitychange', reloadProfile);
+    tg?.onEvent?.('activated', reloadProfile);
+    return () => {
+      document.removeEventListener('visibilitychange', reloadProfile);
+      tg?.offEvent?.('activated', reloadProfile);
+    };
+  }, [reloadBootstrap, reloadLinks]);
   useEffect(() => { if (bootstrap.data) setData(bootstrap.data); }, [bootstrap.data]);
   useEffect(() => {
     if (!notice) return;
@@ -197,7 +261,9 @@ function RoomScreen({room, onSwitch, initialCode, onDismissCode}) {
   }
   if (!data) return bootstrap.error ? <main className="center"><RequestStatus request={bootstrap}/><button onClick={onSwitch}>Выбрать комнату</button></main> : <LoadingScreen label="Загружаем статистику…"/>;
   const tabs = [['home', Gamepad2, 'Главная'], ['games', CalendarDays, 'Игры'], ['season', Trophy, 'Сезон'], ['stats', BarChart3, 'Статистика']];
-  return <main>
+  const myPlayer = directory.players.get(data.my_player_id);
+  const pending = links.data?.request?.status === 'pending';
+  return <PlayerDirectory.Provider value={directory}><main>
     <header className="app-header">
       <img className="app-logo" src={passLogo} alt="PASS Stats"/>
       <button className="room-trigger" onClick={() => setMenu(!menu)} aria-expanded={menu}><span>{room.name}</span><ChevronDown size={16}/></button>
@@ -205,6 +271,7 @@ function RoomScreen({room, onSwitch, initialCode, onDismissCode}) {
     {menu && <section className="room-menu">
       <button onClick={onSwitch}>Сменить комнату</button>
       {room.role === 'owner' && <button disabled={rotating} onClick={rotateInvitation}>Новый код приглашения</button>}
+      {room.role === 'owner' && <button onClick={() => {setMenu(false); setProfilePanel('manage');}}>Привязки игроков</button>}
       {menuError && <p className="room-error" role="alert">{menuError}</p>}
     </section>}
     {invitation && <section className="invitation"><strong>Код приглашения</strong><b>{invitation}</b>
@@ -215,19 +282,30 @@ function RoomScreen({room, onSwitch, initialCode, onDismissCode}) {
       <button onClick={() => { setInvitation(''); onDismissCode(); }}>Готово</button>
     </section>}
     <div className="tab-panel" key={tab}>
+      {tab === 'home' && <button className="telegram-profile-entry" onClick={() => setProfilePanel(myPlayer ? 'stats' : 'link')}>
+        {myPlayer ? <PlayerIdentity id={myPlayer.id} username/> : <Avatar/>}
+        <span>{myPlayer ? 'Моя статистика' : pending ? 'Заявка на привязку' : 'Найти себя'}</span>
+      </button>}
       {tab === 'home' && <Home data={data} onAdd={openNewGame} onAddPlayer={() => setPlayerForm(true)} onGames={() => setTab('games')} onGame={setDetail}/>}
       {tab === 'games' && <GameHistory version={historyVersion} roomId={room.id} options={historyOptions} setOptions={setHistoryOptions} cities={data.cities} players={data.players} onAdd={openNewGame} onEdit={setDetail}/>}
       {tab === 'season' && <RoomSeasons roomId={room.id}/>}
       {tab === 'stats' && <Stats players={data.players} roomId={room.id} seasonPeriods={data.season_periods}
         annualSeasonStart={data.annual_season_start} onGame={setDetail} revision={historyVersion}/>}
     </div>
-    {detail && !form && <GameDetails id={detail} roomId={room.id} onClose={() => setDetail(null)} onEdit={setForm}/>}
+    {detail && !form && <GameDetails id={detail} roomId={room.id} onClose={() => setDetail(null)} onEdit={setForm}
+      onReviewArchive={room.role === 'owner' ? () => {setArchiveGame(detail); setDetail(null); setProfilePanel('archive');} : null}/>}
     {form && <GameForm game={form} players={data.players} cities={data.cities} annualSeasonStart={data.annual_season_start}
       rankedMinPlayers={data.minimum_ranked_players} onClose={() => setForm(null)} onSubmit={submit} onDelete={removeGame}/>}
     {playerForm && <PlayerForm roomId={room.id} onClose={() => setPlayerForm(false)} onCreated={() => { setPlayerForm(false); changed('Игрок добавлен'); }}/>}
+    {profilePanel && !detail && <ProfilePanel key={profilePanel} mode={profilePanel} roomId={room.id} links={links} accountName={accountName}
+      archiveGame={archiveGame} player={myPlayer} onClose={() => {
+        setProfilePanel(null);
+        if (archiveGame) {setDetail(archiveGame); setArchiveGame(null);}
+      }} onGame={setDetail}
+      onChanged={() => {links.retry(); bootstrap.retry();}} onMode={setProfilePanel}/>}
     {notice && <div className="notice" role="status">{notice}</div>}
     <nav aria-label="Разделы">{tabs.map(([key, Icon, label]) => <button className={tab === key ? 'active' : ''} aria-current={tab === key ? 'page' : undefined} onClick={() => { setTab(key); window.scrollTo(0, 0); }} key={key}><Icon size={20}/>{label}</button>)}</nav>
-  </main>;
+  </main></PlayerDirectory.Provider>;
 }
 
 function RoomSeasons({roomId}) {
@@ -240,7 +318,128 @@ function RoomSeasons({roomId}) {
     detailRequest={detail} onSaved={() => { list.retry(); detail.retry(); }}/>;
 }
 
-function GameDetails({id, roomId, onClose, onEdit}) {
+const archivePlaces = {winner: '1-е место', second_place: '2-е место', third_place: '3-е место'};
+
+function ArchivePlayerForm({item, players, disabled, onSave}) {
+  const [selected, setSelected] = useState(String(item.player_id ?? ''));
+  return <form className="telegram-panel-row" onSubmit={event => {
+    event.preventDefault();
+    onSave(item, Number(selected));
+  }}>
+    <strong>{item.name}</strong>
+    <small>{gameDate(item.date)} · {item.city} · {archivePlaces[item.place]}</small>
+    <label>Карточка игрока
+      <select value={selected} onChange={event => setSelected(event.target.value)} required>
+        <option value="">Выберите игрока</option>
+        {players.map(player => <option key={player.id} value={player.id}>{player.name}</option>)}
+      </select>
+    </label>
+    <button className="primary" type="submit" disabled={disabled || !selected}>Сопоставить</button>
+    {item.player_id && <button type="button" disabled={disabled} onClick={() => onSave(item, null)}>Убрать сопоставление</button>}
+  </form>;
+}
+
+function ProfilePanel({mode, roomId, player, links, accountName, archiveGame, onClose, onMode, onGame, onChanged}) {
+  const {players} = useContext(PlayerDirectory);
+  const roster = [...players.values()];
+  const [selected, setSelected] = useState('');
+  const [name, setName] = useState(() => (accountName || '').slice(0, 120));
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const stats = useRequest(mode === 'stats' && player ? '/me/player-stats' : null, roomId);
+  const archivePath = archiveGame ? `/archive-player-links?game_id=${archiveGame}` : '/archive-player-links';
+  const archive = useRequest(mode === 'archive' || mode === 'manage' ? archivePath : null, roomId);
+  useTelegramBack(onClose);
+  async function mutate(path, method, payload) {
+    setSaving(true);
+    setError('');
+    try {
+      await api(path, {roomId, method, body: payload ? JSON.stringify(payload) : undefined});
+      onChanged();
+      if (mode === 'archive') archive.retry();
+    } catch (failure) {
+      setError(failure.message);
+    } finally { setSaving(false); }
+  }
+  const mine = links.data?.request;
+  const title = {stats: 'Моя статистика', link: 'Найти себя', manage: 'Привязки игроков', archive: 'Сверка архива'}[mode];
+  return <div className="modal" role="dialog" aria-modal="true" aria-label={title}><section className="dialog-content telegram-panel">
+    <div className="form-head"><h2>{title}</h2><button aria-label="Закрыть" onClick={onClose}>×</button></div>
+    {error && <p className="room-error" role="alert">{error}</p>}
+    {mode === 'stats' && (player
+      ? stats.data
+        ? <PlayerProfile stats={stats.data} showThirds={stats.data.thirds > 0} onGame={onGame}/>
+        : <RequestStatus request={stats}/>
+      : <p className="empty">Карточка больше не привязана.</p>)}
+    {mode === 'link' && (!links.data
+      ? <RequestStatus request={links}/>
+      : player
+        ? <button className="primary" onClick={() => onMode('stats')}>Открыть мою статистику</button>
+        : mine?.status === 'pending'
+          ? <div className="telegram-panel-row">
+            <p role="status">Заявка на привязку «{mine.name}» ожидает подтверждения владельца.</p>
+            <div className="telegram-panel-actions">
+              <button onClick={onChanged} disabled={saving}>Обновить статус</button>
+              <button onClick={() => mutate('/player-links/pending', 'DELETE')} disabled={saving}>Отменить заявку</button>
+            </div>
+          </div>
+          : <form className="telegram-panel-row" onSubmit={event => {
+            event.preventDefault();
+            mutate('/player-links', 'POST', selected === 'new' ? {new_name: name} : {player_id: Number(selected)});
+          }}>
+            {mine?.status === 'rejected' && <p role="status">Владелец отклонил предыдущую заявку.</p>}
+            <p>Выберите свою карточку, чтобы открыть статистику прошлых игр. Владелец комнаты подтвердит заявку.</p>
+            <label>Ваша карточка
+              <select value={selected} onChange={event => setSelected(event.target.value)} required>
+                <option value="">Выберите игрока</option>
+                {roster.filter(item => !item.linked).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                <option value="new">Моей карточки ещё нет</option>
+              </select>
+            </label>
+            {selected === 'new' && <label>Имя в комнате<input value={name} onChange={event => setName(event.target.value)} maxLength={120} required/></label>}
+            <button type="submit" className="primary" disabled={saving || !selected || (selected === 'new' && !name.trim())}>Отправить заявку</button>
+          </form>)}
+    {mode === 'manage' && <>
+      <div className="telegram-panel-actions">
+        <button onClick={onChanged} disabled={saving}>Обновить заявки</button>
+        {(archive.data?.length > 0 || archive.error) && <button onClick={() => onMode('archive')}>Сверить архив</button>}
+      </div>
+      <h3>Заявки на привязку</h3>
+      {!links.data ? <RequestStatus request={links}/> : links.data.requests.length === 0
+        ? <p className="empty">Нет заявок на рассмотрении.</p>
+        : links.data.requests.map(item => <article className="telegram-panel-row" key={item.id}>
+          <strong>{item.name}{item.player_id ? '' : ' · новый игрок'}</strong>
+          {item.telegram && <span className="player-identity">
+            <Avatar telegram={item.telegram}/>
+            <span className="player-identity-text">{item.telegram.name}
+              {item.telegram.username && <small className="telegram-handle">@{item.telegram.username}</small>}
+            </span>
+          </span>}
+          <div className="telegram-panel-actions">
+            <button className="primary" disabled={saving} onClick={() => mutate(`/player-links/${item.id}/approve`, 'POST')}>Подтвердить</button>
+            <button disabled={saving} onClick={() => mutate(`/player-links/${item.id}/reject`, 'POST')}>Отклонить</button>
+          </div>
+        </article>)}
+      <h3>Привязанные игроки</h3>
+      {roster.filter(item => item.linked).map(item => <article className="telegram-panel-row" key={item.id}>
+        <PlayerIdentity id={item.id} username/>
+        <button disabled={saving} onClick={() => {
+          if (confirm(`Снять Telegram-привязку для «${item.name}»?`)) mutate(`/player-links/players/${item.id}`, 'DELETE');
+        }}>Снять привязку</button>
+      </article>)}
+      {!roster.some(item => item.linked) && <p className="empty">Пока нет привязанных игроков.</p>}
+    </>}
+    {mode === 'archive' && <>
+      {archiveGame ? <button onClick={onClose}>К деталям игры</button> : <button onClick={() => onMode('manage')}>К привязкам игроков</button>}
+      {!archive.data ? <RequestStatus request={archive}/> : archive.data.length === 0
+        ? <p className="empty">Все архивные места сопоставлены.</p>
+        : archive.data.map(item => <ArchivePlayerForm key={`${item.game_id}-${item.place}`} item={item} players={roster} disabled={saving}
+          onSave={(result, playerId) => mutate(`/archive-player-links/${result.game_id}/${result.place}`, 'PUT', {player_id: playerId})}/>)}
+    </>}
+  </section></div>;
+}
+
+function GameDetails({id, roomId, onClose, onEdit, onReviewArchive}) {
   const request = useRequest(`/games/${id}`, roomId);
   useTelegramBack(onClose);
   const game = request.data;
@@ -250,15 +449,19 @@ function GameDetails({id, roomId, onClose, onEdit}) {
       <p className="game-meta">{gameDate(game.date)}{game.is_archive && <> <span className="archive-badge">Архив</span></>}</p>
       <p className="bank">Банк <b>{formatMoney(game.bank)}</b></p>
       <dl className="game-facts">
-        <dt>Победитель</dt><dd>{game.winner}</dd><dt>Выплата за 1-е место</dt><dd>{formatPayout(game.winner_payout)}</dd>
-        <dt>Второе место</dt><dd>{game.second_place}</dd><dt>Выплата за 2-е место</dt><dd>{formatPayout(game.second_place_payout)}</dd>
-        {game.third_place && <><dt>Третье место</dt><dd>{game.third_place}</dd></>}
+        <dt>Победитель</dt><dd><PlayerIdentity id={game.podium_player_ids?.winner} name={game.winner}/></dd><dt>Выплата за 1-е место</dt><dd>{formatPayout(game.winner_payout)}</dd>
+        <dt>Второе место</dt><dd><PlayerIdentity id={game.podium_player_ids?.second_place} name={game.second_place}/></dd><dt>Выплата за 2-е место</dt><dd>{formatPayout(game.second_place_payout)}</dd>
+        {game.third_place && <><dt>Третье место</dt><dd><PlayerIdentity id={game.podium_player_ids?.third_place} name={game.third_place}/></dd></>}
         <dt>Игроков</dt><dd>{game.players_count}</dd><dt>Бай-ин</dt><dd>{formatMoney(game.buyin)}</dd>
         <dt>Ребаев</dt><dd>{game.rebuys}</dd><dt>Количество бобиков</dt><dd>{game.big_blind}</dd>
         <dt>Кальян</dt><dd>{game.was_hookah ? 'Да' : 'Нет'}</dd><dt>Пива, л</dt><dd>{game.beer_liters ?? 0}</dd>
       </dl>
-      {!!game.participants?.length && <p className="game-meta">{game.participants.map(name => game.player_rebuys?.[name] ? `${name} (+${game.player_rebuys[name]})` : name).join(', ')}</p>}
+      {!!game.participants?.length && <ul className="telegram-game-players" aria-label="Участники игры">{game.participants.map(name => <li key={name}>
+        <PlayerIdentity id={game.participant_ids?.[name]} name={name}/>
+        {game.player_rebuys?.[name] ? <small>+{game.player_rebuys[name]}</small> : null}
+      </li>)}</ul>}
       {game.description && <p className="game-description">{game.description}</p>}
+      {game.archive_review_available && onReviewArchive && <button className="telegram-archive-action" onClick={onReviewArchive}>Сопоставить призёров</button>}
       <button className="primary submit" onClick={() => onEdit(game)}><Pencil size={17}/>Редактировать</button>
     </> : <RequestStatus request={request}/>}
   </section></div>;
@@ -345,8 +548,7 @@ function RebuyPodium({ranking, onPlayer, average, setAverage}) {
     {leaders.length > 0 ? <ol className="competition-podium" role="list">{leaders.map((player, index) =>
       <li key={player.name} data-place={index + 1}>
         <button className="rebuy-row podium-competitor" onClick={() => onPlayer(player.name)}>
-          {index === 0 && <Crown className="podium-crown" size={16} aria-hidden="true"/>}
-          <strong className="podium-name">{player.name}</strong>
+          <strong className="podium-name"><PlayerIdentity id={player.player_id} name={player.name}/></strong>
           {!average && <small className="podium-title">{rebuyTitles[index]}</small>}
           <strong className="podium-score">{average ? showAverage(player.average) : player.total}</strong>
           <small className="podium-games">Игр: {player.tracked_games}</small>
@@ -368,7 +570,7 @@ function StatGameLink({game, onGame, label, value}) {
 function PlayerProfile({stats, showThirds, onGame}) {
   const rebuys = stats.personal_rebuys;
   return <section className="profile">
-    <h2>{stats.name}</h2>
+    <h2><PlayerIdentity id={stats.player_id} name={stats.name} username/></h2>
     <div className="metrics horizontal-metrics">
       <Metric icon={<Gamepad2/>} label="Игр" value={stats.games}/>
       <Metric icon={<Crown/>} label="Побед" value={stats.wins}/>
@@ -482,6 +684,7 @@ function MonthlyBankTrend({months}) {
 }
 
 function Stats({players, roomId, seasonPeriods, annualSeasonStart, onGame, revision}) {
+  const {idsByName} = useContext(PlayerDirectory);
   const [period, setPeriod] = useState({date_from: '', date_to: ''});
   const [view, setView] = useState('overview');
   const [selected, setSelected] = useState('');
@@ -525,7 +728,10 @@ function Stats({players, roomId, seasonPeriods, annualSeasonStart, onGame, revis
       <section className="metrics stats-metrics horizontal-metrics"><Metric icon={<Gamepad2/>} label="Игр" value={overview.summary.games}/><Metric icon={<Trophy/>} label="Общий банк" value={overview.summary.bank} format={formatCompactCardBank}/><Metric icon={<Users/>} label="Среднее игроков" value={overview.summary.avg_players}/><Metric icon={<Plus/>} label="Среднее ребаев" value={overview.summary.avg_rebuys}/></section><div className="stats-extras"><span className="quiet-stat"><Cloud size={14}/>Дымных сессий: {overview.summary.hookah_sessions}</span><span className="quiet-stat">Пива выпито: {overview.summary.beer_liters} л</span>{showThirds && <span className="quiet-stat">Третьих мест записано: {overview.summary.thirds}</span>}</div>
       {overview.records.biggest_game ? <article className="record"><span>Рекордный банк</span><strong>{formatMoney(overview.records.biggest_game.bank)}</strong><small>{new Date(`${overview.records.biggest_game.date}T00:00:00`).toLocaleDateString('ru-RU')}, {overview.records.biggest_game.city}. Победил {overview.records.biggest_game.winner}</small></article> : <p className="empty">За этот период пока нет игр</p>}
       <section className="section-title"><h3>Города</h3></section>
-      <section className="city-list">{overview.cities.map(city => <article key={city.name}><div><strong>{city.name}</strong><small>Игр: {city.games}, средний банк: {formatMoney(city.avg_bank)}</small></div><span><b>{city.leader.name}</b><small>{city.leader.wins} побед</small></span></article>)}</section>
+      <section className="city-list">{overview.cities.map(city => <article key={city.name}>
+        <div><strong>{city.name}</strong><small>Игр: {city.games}, средний банк: {formatMoney(city.avg_bank)}</small></div>
+        <span><b className="city-leader-name" title={city.leader.name}>{city.leader.name}</b><small>Побед: {city.leader.wins}</small></span>
+      </article>)}</section>
       <section className="section-title stats-subheading"><h3>Динамика по месяцам</h3></section>
       {overview.months.length ? <MonthlyBankTrend months={overview.months}/> : <p className="empty">За этот период пока нет игр</p>}
     </>}
@@ -533,7 +739,9 @@ function Stats({players, roomId, seasonPeriods, annualSeasonStart, onGame, revis
     <section className="section-title"><h3>Игроки</h3></section>
     {!players.length && <p className="empty">В комнате пока нет игроков</p>}
     {selected && !stats && !invalidPeriod && <RequestStatus request={playerRequest}/>}
-    <section className="chips">{players.map(name => <button onClick={() => setSelected(name)} className={selected === name ? 'selected' : ''} key={name}>{name}</button>)}</section>
+    <section className="chips">{players.map(name => <button onClick={() => setSelected(name)} className={selected === name ? 'selected' : ''} key={name}>
+      <PlayerIdentity id={idsByName.get(name)} name={name}/>
+    </button>)}</section>
     {stats && <PlayerProfile stats={stats} showThirds={showThirds} onGame={onGame}/>}
     </>}
     <div hidden={view !== 'compare'}><PlayerComparison players={players} roomId={roomId} query={query}
@@ -543,6 +751,7 @@ function Stats({players, roomId, seasonPeriods, annualSeasonStart, onGame, revis
 
 function SeasonComparison({data}) { const current = data.current, previous = data.previous; const winDelta = current.win_rate - previous.win_rate; const gamesDelta = current.games - previous.games; const sign = number => number > 0 ? '+' : ''; return <section className="comparison"><h3>Сравнение с прошлым сезоном</h3><p>Текущий: {new Date(`${data.start}T00:00:00`).toLocaleDateString('ru-RU')} — {new Date(`${data.end}T00:00:00`).toLocaleDateString('ru-RU')}</p><div><span>Игр <b>{current.games}</b><small>{sign(gamesDelta)}{gamesDelta} к прошлому</small></span><span>Винрейт <b>{current.win_rate}%</b><small>{sign(winDelta)}{winDelta.toFixed(1)} п.п.</small></span><span>Топ‑2 <b>{current.top2_rate}%</b><small>было {previous.top2_rate}%</small></span></div></section> }
 function GameForm({game, players, cities, annualSeasonStart, rankedMinPlayers, onClose, onSubmit, onDelete}) {
+  const {idsByName} = useContext(PlayerDirectory);
   const [value, setValue] = useState(game);
   const [newPlayer, setNewPlayer] = useState('');
   const [saving, setSaving] = useState(false);
@@ -624,7 +833,9 @@ function GameForm({game, players, cities, annualSeasonStart, rankedMinPlayers, o
           <h3>Участники <span>{participants.length}</span></h3>
           {!!pool.length && <div className="chips">{pool.map(name => <button type="button" key={name} aria-pressed={participants.includes(name)}
             className={participants.includes(name) ? 'selected' : ''}
-            onClick={() => updateParticipants(participants.includes(name) ? participants.filter(player => player !== name) : [...participants, name])}>{name}</button>)}</div>}
+            onClick={() => updateParticipants(participants.includes(name) ? participants.filter(player => player !== name) : [...participants, name])}>
+            <PlayerIdentity id={idsByName.get(name)} name={name}/>
+          </button>)}</div>}
           <div className="inline-player"><label>Новый участник<input value={newPlayer} maxLength={120} onChange={event => setNewPlayer(event.target.value)}
             onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); addPlayer(); } }} placeholder="Имя игрока"/></label>
             <button type="button" aria-label="Добавить участника" disabled={!newPlayer.trim()} onClick={addPlayer}><Plus size={19}/></button>
@@ -680,7 +891,7 @@ function ArchiveResults({season}) {
     <h3>Архивные результаты</h3>
     <p>{season.archive_games} игр без подтверждённого состава. Это не рейтинг и не влияет на статистику игроков.</p>
     <section>{season.archive_results.map(item => <article key={item.name}>
-      <strong>{item.name}<small>Топ‑2: {item.top2}, выплаты: {formatPayout(item.bank_won + item.second_place_payout)}
+      <strong><PlayerIdentity id={item.player_id} name={item.name}/><small>Топ‑2: {item.top2}, выплаты: {formatPayout(item.bank_won + item.second_place_payout)}
         {item.unknown_payouts > 0 && `, без данных: ${item.unknown_payouts}`}</small></strong>
       <PlacementCounts wins={item.wins} seconds={item.seconds}/>
     </article>)}</section>
@@ -689,10 +900,9 @@ function ArchiveResults({season}) {
 
 function SeasonFinishers({winner, secondPlace}) {
   return <span className="season-podium">
-    {[winner, secondPlace].map((player, index) => <span className="season-finisher" key={index} data-finish={index + 1}>
+    {[winner, secondPlace].map((player, index) => player && <span className="season-finisher" key={player.player_id} data-finish={index + 1}>
       <span className="season-finisher-label">{index + 1}-е место</span>
-      <strong>{player?.name ?? 'Не определено'}</strong>
-      {player && <small>Игр: {player.games}</small>}
+      <strong><PlayerIdentity id={player.player_id} name={player.name} markMe/></strong>
     </span>)}
   </span>;
 }
@@ -706,7 +916,7 @@ function SeasonLeaderboard({players, minimumGames, annual}) {
     {podium.length > 0 && <ol className="competition-podium" aria-label="Три лидера сезона" role="list">{podium.map((player, index) =>
       <li key={player.name} data-place={index + 1}>
         <div className="podium-competitor">
-          <strong className="podium-name">{player.name}</strong>
+          <strong className="podium-name"><PlayerIdentity id={player.player_id} name={player.name} markMe/></strong>
           <strong className="podium-score">{showAverage(player.points)}</strong>
           <small className="podium-games">Игр: {player.games}</small>
           <PlacementCounts wins={player.wins} seconds={player.seconds} thirds={annual ? player.thirds : undefined}/>
@@ -719,7 +929,7 @@ function SeasonLeaderboard({players, minimumGames, annual}) {
         <b>{player.eligible ? index + 1 : '—'}</b>
         <div className="leaderboard-player">
           <div className="leaderboard-player-name">
-            {player.name}{!player.eligible && <small className="ineligible-badge">Вне зачёта (нужно {minimumGames} игр)</small>}
+            <PlayerIdentity id={player.player_id} name={player.name} markMe/>{!player.eligible && <small className="ineligible-badge">Вне зачёта (нужно {minimumGames} игр)</small>}
           </div>
           <div className="leaderboard-player-stats">
             <small className="leaderboard-games">Игр: {player.games}</small>
@@ -777,10 +987,10 @@ function SeasonListV2Base({roomId, season, seasons, selectedStart, onSelect, det
           <span>{roman(item.number)} {item.title || 'сезон'}</span>
           <small className="season-summary-meta">
             <span>{item.label}</span>{' '}
-            <span>Игр: {item.summary.games}</span>{' '}
+            {!item.is_finished && <span>Игр: {item.summary.games}</span>}
             <span>Банк: {formatMoney(item.summary.bank)}</span>
           </small>
-          {item.is_finished && <SeasonFinishers winner={item.winner} secondPlace={item.second_place}/>}
+          {item.is_finished && (item.winner || item.second_place) && <SeasonFinishers winner={item.winner} secondPlace={item.second_place}/>}
           <b>{isExpanded ? 'Свернуть' : 'Подробнее'}</b>
         </button>
         {isExpanded && !selected && <RequestStatus request={detailRequest}/>}

@@ -101,9 +101,10 @@ body:has(.modal, .photo-preview) { overflow: hidden; }
   padding: calc(12px + var(--top-inset)) 16px 0;
   overscroll-behavior: contain;
 }
+.modal:has(.game-form) { scroll-padding-bottom: calc(112px + var(--bottom-inset)); }
 .modal .dialog-content { max-width: 680px; margin: auto; padding-bottom: calc(20px + var(--bottom-inset)); }
 .form-head { gap: 8px; }
-.form-head h2 { font-size: 23px; letter-spacing: -.025em; }
+.form-head h2 { min-width: 0; overflow-wrap: anywhere; font-size: 23px; letter-spacing: -.025em; }
 .form-head button, .photo-close { width: 44px; height: 44px; flex: none; }
 .game-form fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .game-form .fields, .period { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
@@ -124,6 +125,9 @@ body:has(.modal, .photo-preview) { overflow: hidden; }
 .form-actions > p:not(.inline-error) { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 13px; }
 .form-actions b { color: #f7f3f2; font-size: 18px; }
 .form-actions .submit { margin-top: 8px; }
+.rebuy-allocation__list > div { gap: 8px; }
+.rebuy-allocation__list > div > span { min-width: 0; overflow-wrap: anywhere; }
+.rebuy-allocation__list section button { width: 44px; height: 44px; }
 .game-facts { display: grid; grid-template-columns: 1fr minmax(0, 1fr); gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
 .game-facts dt { color: var(--muted); }
 .game-facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
@@ -147,7 +151,11 @@ body:has(.modal, .photo-preview) { overflow: hidden; }
 .season-countdown { border-color: #51343c; background: linear-gradient(145deg, #2d1c22, #1b1b20); }
 .season-progress span, .season-progress span::after, .season-expanded .leaderboard article { animation: none; }
 .season-list .season-summary { grid-template-columns: minmax(0, 1fr) auto; }
-.season-list .season-podium { grid-column: 1 / -1; grid-row: auto; }
+.season-list .season-summary > span:first-child { overflow-wrap: anywhere; }
+.season-list .season-podium {
+  grid-column: 1 / -1; grid-row: auto;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr));
+}
 .season-list .season-podium b { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
 .season-list .season-summary > b { grid-row: 1; }
 .season-edit-toggle { display: flex; align-items: center; min-height: 44px; gap: 8px; }

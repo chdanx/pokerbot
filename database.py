@@ -1,8 +1,8 @@
 import os
 
-from sqlalchemy import create_engine, Column, Integer, String, Date, DateTime, Float, Boolean, ForeignKey, LargeBinary, Table, event, func, inspect, text, UniqueConstraint
+from sqlalchemy import create_engine, Column, Integer, String, Date, DateTime, Float, Boolean, ForeignKey, LargeBinary, Table, event, func, inspect, text, UniqueConstraint, Index
 from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker, relationship
+from sqlalchemy.orm import deferred, sessionmaker, relationship
 from datetime import date, datetime
 import matplotlib.pyplot as plt
 import io
@@ -52,8 +52,40 @@ class RoomMember(Base):
     room_id = Column(Integer, ForeignKey('rooms.id'), primary_key=True)
     telegram_id = Column(String(32), primary_key=True)
     role = Column(String(16), nullable=False, default='member')
+    player_id = Column(Integer, ForeignKey('players.id'), nullable=True)
 
     room = relationship('Room', backref='members')
+    player = relationship('Player')
+    __table_args__ = (Index('uq_room_members_player_id', 'player_id', unique=True),)
+
+
+class TelegramProfile(Base):
+    __tablename__ = 'telegram_profiles'
+
+    telegram_id = Column(String(32), primary_key=True)
+    name = Column(String(130), nullable=False)
+    username = Column(String(64))
+    auth_date = Column(Integer, nullable=False)
+    last_room_id = Column(Integer, ForeignKey('rooms.id'))
+    avatar_data = deferred(Column(LargeBinary))
+    avatar_version = Column(String(64))
+    avatar_checked_at = Column(Integer)
+
+
+class PlayerLinkRequest(Base):
+    __tablename__ = 'player_link_requests'
+
+    id = Column(Integer, primary_key=True)
+    room_id = Column(Integer, ForeignKey('rooms.id'), nullable=False, index=True)
+    telegram_id = Column(String(32), ForeignKey('telegram_profiles.telegram_id'), nullable=False)
+    player_id = Column(Integer, ForeignKey('players.id'))
+    new_name = Column(String(120))
+    status = Column(String(16), nullable=False, default='pending')
+
+    player = relationship('Player')
+    profile = relationship('TelegramProfile')
+    __table_args__ = (Index('uq_pending_player_link_request', 'room_id', 'telegram_id', unique=True,
+                            sqlite_where=text("status = 'pending'")),)
 
 class PokerGame(Base):
     __tablename__ = 'poker_games'
@@ -66,6 +98,9 @@ class PokerGame(Base):
     winner = Column(String)
     second_place = Column(String)
     third_place = Column(String, nullable=True)
+    winner_player_id = Column(Integer, ForeignKey('players.id'))
+    second_place_player_id = Column(Integer, ForeignKey('players.id'))
+    third_place_player_id = Column(Integer, ForeignKey('players.id'))
     rebuys = Column(Integer)
     bank = Column(Float)
     buyin = Column(Float)
@@ -107,49 +142,80 @@ class SeasonMetadata(Base):
     image_data = Column(LargeBinary, nullable=True)
     image_mime = Column(String(40), nullable=True)
 
+PODIUM_FIELDS = ('winner', 'second_place', 'third_place')
+
+
+def migrate_player_links(connection):
+    member_columns = {column['name'] for column in inspect(connection).get_columns('room_members')}
+    if 'player_id' not in member_columns:
+        connection.exec_driver_sql('ALTER TABLE room_members ADD COLUMN player_id INTEGER REFERENCES players(id)')
+    connection.exec_driver_sql('CREATE UNIQUE INDEX IF NOT EXISTS uq_room_members_player_id ON room_members(player_id)')
+    game_columns = {column['name'] for column in inspect(connection).get_columns('poker_games')}
+    for field in PODIUM_FIELDS:
+        column = f'{field}_player_id'
+        if column in game_columns:
+            continue
+        connection.exec_driver_sql(f'ALTER TABLE poker_games ADD COLUMN {column} INTEGER REFERENCES players(id)')
+        connection.exec_driver_sql(f"""
+            UPDATE poker_games SET {column} = (
+                SELECT CASE WHEN COUNT(*) = 1 THEN MIN(players.id) END
+                FROM players
+                WHERE players.room_id = poker_games.room_id
+                  AND unicode_casefold(players.name) = unicode_casefold(poker_games.{field})
+                  AND (poker_games.is_archive OR EXISTS (
+                      SELECT 1 FROM game_players_association
+                      WHERE game_id = poker_games.id AND player_id = players.id
+                  ))
+            ) WHERE {field} IS NOT NULL
+        """)
+
+
+def archive_player_id(session, room_id, name):
+    if not name:
+        return None
+    matches = session.query(Player.id).filter(
+        Player.room_id == room_id, func.unicode_casefold(Player.name) == name.casefold(),
+    ).limit(2).all()
+    return matches[0][0] if len(matches) == 1 else None
+
+
 def init_db():
     database_url = os.getenv('DATABASE_URL', 'sqlite:///data/poker_games.db')
     engine = create_engine(database_url)
-    if engine.dialect.name == 'sqlite':
-        @event.listens_for(engine, 'connect')
-        def register_search_functions(connection, _):
-            connection.create_function('unicode_casefold', 1, lambda value: value.casefold() if value is not None else None)
-    # Do not let a new application version partially initialise a legacy
-    # database. The explicit migration keeps the existing history intact.
-    if engine.dialect.name == 'sqlite' and inspect(engine).has_table('poker_games'):
-        columns = {column['name'] for column in inspect(engine).get_columns('poker_games')}
-        if 'room_id' not in columns:
-            raise RuntimeError('Legacy database detected. Run migrate_rooms.py before starting the application.')
-    Base.metadata.create_all(engine)
-    # SQLite's create_all does not add a new column to an existing production table.
-    # Keep this small migration here so the deployed database gains the hookah flag safely.
-    if engine.dialect.name == 'sqlite':
-        columns = {column['name'] for column in inspect(engine).get_columns('poker_games')}
-        if 'was_hookah' not in columns:
-            with engine.begin() as connection:
-                connection.execute(text('ALTER TABLE poker_games ADD COLUMN was_hookah BOOLEAN NOT NULL DEFAULT 0'))
-        if 'beer_liters' not in columns:
-            with engine.begin() as connection:
-                connection.execute(text('ALTER TABLE poker_games ADD COLUMN beer_liters FLOAT NOT NULL DEFAULT 0'))
-        if 'is_archive' not in columns:
-            with engine.begin() as connection:
-                connection.execute(text('ALTER TABLE poker_games ADD COLUMN is_archive BOOLEAN NOT NULL DEFAULT 0'))
-        if 'archive_source' not in columns:
-            with engine.begin() as connection:
-                connection.execute(text('ALTER TABLE poker_games ADD COLUMN archive_source VARCHAR(255)'))
+    if engine.dialect.name != 'sqlite':
+        Base.metadata.create_all(engine)
+        return engine
+
+    @event.listens_for(engine, 'connect')
+    def register_search_functions(connection, _):
+        connection.create_function('unicode_casefold', 1, lambda value: value.casefold() if value is not None else None)
+
+    with engine.begin() as connection:
+        # The bot and API start together against the same SQLite file.
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        schema = inspect(connection)
+        if schema.has_table('poker_games'):
+            columns = {column['name'] for column in schema.get_columns('poker_games')}
+            if 'room_id' not in columns:
+                raise RuntimeError('Legacy database detected. Run migrate_rooms.py before starting the application.')
+        Base.metadata.create_all(connection)
+        columns = {column['name'] for column in inspect(connection).get_columns('poker_games')}
+        additions = {
+            'was_hookah': 'BOOLEAN NOT NULL DEFAULT 0',
+            'beer_liters': 'FLOAT NOT NULL DEFAULT 0',
+            'is_archive': 'BOOLEAN NOT NULL DEFAULT 0',
+            'archive_source': 'VARCHAR(255)',
+            'created_at': 'DATETIME',
+            'third_place': 'VARCHAR',
+        }
+        for name, definition in additions.items():
+            if name not in columns:
+                connection.exec_driver_sql(f'ALTER TABLE poker_games ADD COLUMN {name} {definition}')
         if 'created_at' not in columns:
-            with engine.begin() as connection:
-                connection.execute(text('ALTER TABLE poker_games ADD COLUMN created_at DATETIME'))
-                # Historical rows must not look new. Their played-on date is a
-                # sensible, deterministic creation fallback for this migration.
-                connection.execute(text("UPDATE poker_games SET created_at = date || ' 00:00:00' WHERE created_at IS NULL"))
-        if 'third_place' not in columns:
-            with engine.begin() as connection:
-                # The API and bot can start together against the same SQLite file.
-                connection.exec_driver_sql("BEGIN IMMEDIATE")
-                if 'third_place' not in {column['name'] for column in inspect(connection).get_columns('poker_games')}:
-                    connection.execute(text('ALTER TABLE poker_games ADD COLUMN third_place VARCHAR'))
+            connection.exec_driver_sql("UPDATE poker_games SET created_at = date || ' 00:00:00' WHERE created_at IS NULL")
+        migrate_player_links(connection)
     return engine
+
 
 def get_session(engine):
     Session = sessionmaker(bind=engine)
