@@ -62,44 +62,58 @@
   white-space: nowrap;
 }
 
+.season-expanded .leaderboard {
+  container-type: inline-size;
+}
+
 .season-expanded .leaderboard article {
+  display: grid;
+  grid-template-columns: 1.25rem minmax(0, 1fr) max-content;
   gap: 8px;
   padding: 9px 11px;
 }
 
 .leaderboard article > b {
-  flex: 0 0 1.25rem;
   width: auto;
   text-align: center;
 }
 
 .leaderboard-player {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  flex: 1;
+  display: grid;
+  gap: 4px 12px;
   min-width: 0;
 }
 
 .leaderboard-player-name {
-  flex: 1 1 8rem;
   min-width: 0;
-  overflow-wrap: anywhere;
 }
 
-.leaderboard-player-name .player-identity-text {
-  flex: 0 1 auto;
+.leaderboard-player-name .player-identity {
+  display: flex;
+}
+
+.leaderboard-player-name .telegram-self {
+  margin-top: 0;
 }
 
 .leaderboard-player-stats {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 7px;
+  gap: 4px 6px;
   min-width: 0;
-  max-width: 100%;
+  margin-inline-start: calc(1.65rem + 7px);
+}
+
+@container (min-width: 460px) {
+  .leaderboard-player {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  .leaderboard-player-stats {
+    margin-inline-start: 0;
+  }
 }
 
 .leaderboard .leaderboard-games {
@@ -119,6 +133,7 @@
   align-items: baseline;
   gap: 4px;
   padding: 3px 5px;
+  white-space: nowrap;
 }
 
 .leaderboard-player .placement-counts dd {
@@ -126,7 +141,6 @@
 }
 
 .leaderboard article > strong {
-  flex-shrink: 0;
   min-width: 4ch;
   text-align: right;
 }
