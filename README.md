@@ -82,10 +82,21 @@ docker compose up -d --build
 
 ```bash
 cd ~/pokerbot/pokerbot
-git pull
+git pull --ff-only
+git branch --show-current
+git rev-parse --short HEAD
 docker compose up -d --build
-docker compose logs -f --tail=100
+docker compose ps
 ```
+
+Если в Telegram открывается предыдущая версия, сравните пути к JS и CSS в HTML из контейнера и с публичного адреса. Подставьте ваш домен Mini App.
+
+```bash
+docker compose exec -T web cat /usr/share/nginx/html/index.html
+curl -fsS -D - -H 'Cache-Control: no-cache' "https://poker.example.com/?check=$(date +%s)"
+```
+
+Для HTML ожидается заголовок `Cache-Control: no-cache`, а пути `/assets/…` в двух ответах должны совпадать. Если домен отдаёт другую сборку, проверьте, на какой сервер и прокси он указывает. Если хэши совпадают, полностью закройте Mini App и откройте её из нового ответа на `/start`. Кнопка меню и кнопка **Launch app** в профиле бота настраиваются отдельно. Проверьте адрес Main Mini App в BotFather, если результат зависит от способа запуска.
 
 ### Переход на комнаты без потери истории
 
