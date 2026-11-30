@@ -1,6 +1,6 @@
-import React, {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState} from 'react';
+import React, {createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {BarChart3, CalendarDays, ChevronDown, Club, Cloud, Crown, Gamepad2, Pencil, Plus, Search, SlidersHorizontal, Trophy, Trash2, UserPlus, UserRound, Users, X} from 'lucide-react';
+import {BarChart3, CalendarDays, ChevronDown, CircleHelp, Club, Cloud, Crown, Gamepad2, Pencil, Plus, Search, SlidersHorizontal, Trophy, Trash2, UserPlus, UserRound, Users, X} from 'lucide-react';
 import './styles.css';
 import './enhancements.css';
 import './player-manager.css';
@@ -907,12 +907,42 @@ function SeasonFinishers({winner, secondPlace}) {
   </span>;
 }
 
-function SeasonLeaderboard({players, minimumGames, annual}) {
+function SeasonScoringHelp({annual}) {
+  const [visibility, setVisibility] = useState('closed');
+  const helpId = useId();
+  const visible = visibility !== 'closed';
+  return <section className="season-ranking-help"
+    onPointerLeave={() => setVisibility(value => value === 'preview' ? 'closed' : value)}
+    onKeyDown={event => {
+      if (event.key === 'Escape') setVisibility('closed');
+    }}>
+    <div className="season-ranking-heading">
+      <h3>Рейтинг сезона</h3>
+      <button type="button" className="season-scoring-button" aria-label="Как считаются очки"
+        aria-expanded={visible} aria-controls={helpId}
+        onPointerEnter={event => {
+          if (event.pointerType === 'mouse') setVisibility(value => value === 'closed' ? 'preview' : value);
+        }}
+        onClick={() => setVisibility(value => value === 'open' ? 'closed' : 'open')}>
+        <CircleHelp size={18} aria-hidden="true"/>
+      </button>
+    </div>
+    <div id={helpId} className="season-scoring-details" hidden={!visible}>
+      {annual ? <>
+        <p><strong>Очки сезона = сумма очков за игры ÷ число сыгранных игр</strong>, включая игры с нулём очков.</p>
+        <p>За 1-е, 2-е и 3-е места начисляется 100, 35 и 0 базовых очков соответственно. К ним прибавляется бонус: (число игроков − 2,7)² с округлением до целого.</p>
+        <p>За 4-е место и ниже начисляется 0 очков.</p>
+      </> : <p><strong>Очки сезона = процент побед + 0,33 × процент вторых мест.</strong></p>}
+    </div>
+  </section>;
+}
+
+function SeasonLeaderboard({players, annual}) {
   const leaders = players.filter(player => player.eligible).slice(0, 3);
   const podium = leaders.length === 3 ? leaders : [];
   const onPodium = new Set(podium.map(player => player.name));
   return <>
-    <h3 className="season-ranking-heading">Рейтинг сезона</h3>
+    <SeasonScoringHelp annual={annual}/>
     {podium.length > 0 && <ol className="competition-podium" aria-label="Три лидера сезона" role="list">{podium.map((player, index) =>
       <li key={player.name} data-place={index + 1}>
         <div className="podium-competitor">
@@ -929,7 +959,7 @@ function SeasonLeaderboard({players, minimumGames, annual}) {
         <b>{player.eligible ? index + 1 : '—'}</b>
         <div className="leaderboard-player">
           <div className="leaderboard-player-name">
-            <PlayerIdentity id={player.player_id} name={player.name} markMe/>{!player.eligible && <small className="ineligible-badge">Вне зачёта (нужно {minimumGames} игр)</small>}
+            <PlayerIdentity id={player.player_id} name={player.name} markMe/>{!player.eligible && <small className="ineligible-badge">Вне зачёта</small>}
           </div>
           <div className="leaderboard-player-stats">
             <small className="leaderboard-games">Игр: {player.games}</small>
@@ -999,8 +1029,7 @@ function SeasonListV2Base({roomId, season, seasons, selectedStart, onSelect, det
           <button className="season-edit-toggle" onClick={() => { setEditing(!editing); setError(''); }} aria-label="Настроить название и фото сезона" aria-expanded={editing}><Pencil size={16}/> Настроить сезон</button>
           {editing && <form className="season-editor" onSubmit={save}><input value={title} onChange={event => setTitle(event.target.value)} aria-label="Название сезона" placeholder="Название сезона" maxLength="120"/><label>Фото<input type="file" accept="image/png,image/jpeg,image/webp" onChange={chooseImage}/></label>{error && <p className="inline-error" role="alert">{error}</p>}<button className="primary" type="submit" disabled={saving}>Сохранить</button></form>}
           <div className="metrics season-metrics horizontal-metrics"><Metric icon={<Gamepad2/>} label="Игр" value={selected.summary.games} animated/><Metric icon={<Trophy/>} label="Общий банк" value={selected.summary.bank} format={formatCompactCardBank} animated/><Metric icon={<Users/>} label="В среднем игроков" value={selected.summary.avg_players}/><Metric icon={<Plus/>} label="В среднем ребаев" value={selected.summary.avg_rebuys}/></div>
-          {selected.minimum_games > 0 && <p className="season-qualification">Для итогового зачёта нужно сыграть минимум {selected.minimum_games} игр за сезон.</p>}
-          <SeasonLeaderboard players={selected.leaderboard} minimumGames={selected.minimum_games} annual={selected.annual}/>
+          <SeasonLeaderboard players={selected.leaderboard} annual={selected.annual}/>
           <ArchiveResults season={selected}/>
         </section>}
       </article>;

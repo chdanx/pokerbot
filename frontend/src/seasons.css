@@ -15,6 +15,51 @@
   font-weight: inherit;
 }
 
+.season-ranking-help {
+  margin-top: 12px;
+}
+
+.season-ranking-heading {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.season-ranking-heading h3 {
+  margin: 0;
+}
+
+.season-scoring-button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.season-scoring-button[aria-expanded="true"] {
+  background: #38252a;
+  color: var(--accent);
+}
+
+.season-scoring-details {
+  margin-bottom: 12px;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #242025;
+  color: #e7dde0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.season-scoring-details p + p {
+  margin-top: 8px;
+}
+
 .placement-counts {
   display: grid;
   grid-auto-flow: column;

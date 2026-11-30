@@ -44,7 +44,7 @@
   background: linear-gradient(180deg, var(--podium-bg), var(--card)); color: var(--podium-color);
   font-size: 20px; font-weight: 750; line-height: 1;
 }
-.season-expanded .season-ranking-heading, .stats-heading, .stats-subheading, .profile > h2 { text-align: center; justify-content: center; }
+.stats-heading, .stats-subheading, .profile > h2 { text-align: center; justify-content: center; }
 .stats-heading ~ .chips { justify-content: center; }
 .stats-extras { justify-content: center; gap: 6px 12px; margin: 12px 0 16px; }
 .stats-extras .quiet-stat { color: var(--muted); line-height: 1.35; }
