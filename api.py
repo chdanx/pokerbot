@@ -6,7 +6,7 @@ import os
 import time
 import base64
 import secrets
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from urllib.parse import parse_qsl
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
@@ -19,6 +19,10 @@ from database import City, GamePlayerRebuy, Player, PokerGame, Room, RoomMember,
 
 FIRST_SEASON_START = date(2025, 1, 1)
 FIRST_SEASON_END = date(2025, 5, 31)
+FIFTH_SEASON_START = date(2026, 12, 1)
+MIN_RANKED_PLAYERS = 4
+MIN_RANKED_GAMES = 7
+PODIUM_POINTS = (100, 35, 0)
 
 app = FastAPI(title="Poker Stats API", version="1.0.0")
 app.add_middleware(
@@ -80,10 +84,11 @@ def room_access(
 class GamePayload(BaseModel):
     date: date
     city: str = Field(min_length=1, max_length=120)
-    players_count: int = Field(ge=2, le=30)
+    players_count: int = Field(ge=2)
     winner: str = Field(min_length=1, max_length=120)
     second_place: str = Field(min_length=1, max_length=120)
-    participants: list[str] = Field(default_factory=list, max_length=30)
+    third_place: str | None = Field(default=None, min_length=1, max_length=120)
+    participants: list[str] = Field(default_factory=list)
     rebuys: int = Field(ge=0, le=100)
     player_rebuys: dict[str, int] = Field(default_factory=dict)
     buyin: float = Field(gt=0)
@@ -100,6 +105,11 @@ class GamePayload(BaseModel):
         if not city:
             raise ValueError("City must not be empty")
         return city
+
+    @field_validator("third_place", mode="before")
+    @classmethod
+    def clean_third_place(cls, name: str | None) -> str | None:
+        return (name.strip() or None) if isinstance(name, str) else name
 
     @field_validator("participants")
     @classmethod
@@ -192,7 +202,7 @@ def game_dict(game: PokerGame, detailed: bool = False) -> dict:
     result = {
         "id": game.id, "date": game.date.isoformat(), "city": game.city,
         "players_count": game.players_count, "winner": game.winner,
-        "second_place": game.second_place, "bank": round(game.bank, 2),
+        "second_place": game.second_place, "third_place": game.third_place, "bank": round(game.bank, 2),
         "winner_payout": winner_payout, "second_place_payout": second_place_payout,
         "created_at": game.created_at.isoformat() if game.created_at else None,
         "rebuys": game.rebuys, "buyin": game.buyin, "big_blind": game.big_blind,
@@ -257,6 +267,7 @@ def player_summary(name: str, games: list[PokerGame]) -> dict:
     count = len(games)
     return {
         "games": count, "wins": len(wins), "seconds": len(seconds),
+        "thirds": sum(game.third_place == name for game in games),
         "win_rate": round(len(wins) / count * 100, 1) if count else 0,
         "top2_rate": round((len(wins) + len(seconds)) / count * 100, 1) if count else 0,
         "bank_won": round(sum(amount for amount in first_payouts if amount is not None), 2),
@@ -331,9 +342,10 @@ def player_rebuy_stats(player: Player, games: list[PokerGame]) -> dict:
 
 
 def season_start_for(day: date) -> date:
-    """Poker seasons run from Dec 1–May 31 and Jun 1–Nov 30."""
     if day <= FIRST_SEASON_END:
         return FIRST_SEASON_START
+    if day >= FIFTH_SEASON_START:
+        return date(day.year if day.month == 12 else day.year - 1, 12, 1)
     if day.month in {12, 1, 2, 3, 4, 5}:
         return date(day.year if day.month == 12 else day.year - 1, 12, 1)
     return date(day.year, 6, 1)
@@ -342,13 +354,54 @@ def season_start_for(day: date) -> date:
 def season_end_for(start: date) -> date:
     if start == FIRST_SEASON_START:
         return FIRST_SEASON_END
+    if start >= FIFTH_SEASON_START:
+        return date(start.year + 1, 11, 30)
     return date(start.year + 1, 5, 31) if start.month == 12 else date(start.year, 11, 30)
 
 
 def previous_season_start(start: date) -> date:
-    if start == date(2025, 6, 1):
+    if start == FIRST_SEASON_START:
         return FIRST_SEASON_START
-    return date(start.year, 6, 1) if start.month == 12 else date(start.year - 1, 12, 1)
+    return season_start_for(start - timedelta(days=1))
+
+
+def season_number(start: date) -> int:
+    if start >= FIFTH_SEASON_START:
+        return 5 + start.year - FIFTH_SEASON_START.year
+    if start == FIRST_SEASON_START:
+        return 1
+    return 2 + 2 * (start.year - FIRST_SEASON_START.year) + int(start.month == 12)
+
+
+def season_leaderboard(games: list[PokerGame], annual: bool, minimum_games: int) -> list[dict]:
+    board = {}
+    for game in games:
+        if game.is_archive or (annual and (game.players_count or 0) < MIN_RANKED_PLAYERS):
+            continue
+        if annual:
+            podium = (game.winner, game.second_place, game.third_place)
+            bonus = round((game.players_count - 2.7) ** 2)
+            game_points = {name: base + bonus for name, base in zip(podium, PODIUM_POINTS) if name}
+        for name in {player.name for player in game.players}:
+            row = board.setdefault(name, {"name": name, "games": 0, "wins": 0, "seconds": 0, "points": 0})
+            row["games"] += 1
+            row["wins"] += name == game.winner
+            row["seconds"] += name == game.second_place
+            if annual:
+                row["thirds"] = row.get("thirds", 0) + (name == game.third_place)
+                row["points"] += game_points.get(name, 0)
+
+    for row in board.values():
+        count = row["games"]
+        row["eligible"] = count >= minimum_games
+        if annual:
+            row["points"] = row["points"] / count
+        else:
+            row["points"] = round(row["wins"] / count * 100 + .33 * (row["seconds"] / count * 100), 1)
+    leaderboard = sorted(board.values(), key=lambda row: (not row["eligible"], -row["points"], -row["wins"], row["name"]))
+    for row in leaderboard:
+        row["points"] = round(row["points"], 1)
+    return leaderboard
 
 
 def season_label(start: date, first_game_date: date | None = None) -> str:
@@ -361,28 +414,13 @@ def season_label(start: date, first_game_date: date | None = None) -> str:
 def season_data(session: Session, start: date, room_id: int) -> dict:
     end = season_end_for(start)
     date_filter = PokerGame.date <= end if start == FIRST_SEASON_START else PokerGame.date.between(start, end)
-    games = session.query(PokerGame).filter(PokerGame.room_id == room_id, date_filter).all()
-    names = sorted({player.name for game in games for player in game.players})
-    board = []
-    for name in names:
-        played = [game for game in games if any(player.name == name for player in game.players)]
-        wins = sum(game.winner == name for game in played)
-        seconds = sum(game.second_place == name for game in played)
-        points = (wins / len(played) * 100) + .33 * (seconds / len(played) * 100) if played else 0
-        board.append({"name": name, "games": len(played), "wins": wins, "seconds": seconds, "points": round(points, 1)})
-    is_current = start == season_start_for(date.today())
-    # A completed season has a minimum attendance threshold. Keep occasional
-    # players visible, but below the eligible table so a two-game hot streak
-    # cannot outrank the season winner.
-    leaderboard = sorted(
-        board,
-        key=lambda item: (
-            0 if is_current or item["games"] >= 5 else 1,
-            -item["points"], -item["wins"], item["name"],
-        ),
-    )
-    for item in leaderboard:
-        item["eligible"] = is_current or item["games"] >= 5
+    games = session.query(PokerGame).filter(PokerGame.room_id == room_id, date_filter).options(selectinload(PokerGame.players)).all()
+    today = date.today()
+    is_current = start == season_start_for(today)
+    is_finished = end < today
+    annual = start >= FIFTH_SEASON_START
+    minimum_games = MIN_RANKED_GAMES if annual else (0 if is_current else 5)
+    leaderboard = season_leaderboard(games, annual, minimum_games if is_finished else 0)
     archive_games = [game for game in games if game.is_archive]
     archive_results: dict[str, dict] = {}
     for game in archive_games:
@@ -408,6 +446,7 @@ def season_data(session: Session, start: date, room_id: int) -> dict:
             "title": metadata.title if metadata else None,
             "image_url": f"/api/seasons/{start.isoformat()}/image" if metadata and metadata.image_data else None,
             "summary": game_averages(games), "leaderboard": leaderboard, "is_current": is_current,
+            "minimum_games": minimum_games, "annual": annual, "is_finished": is_finished,
             "archive_games": len(archive_games), "archive_results": archive_results_list}
 
 
@@ -418,6 +457,18 @@ def save_game(payload: GamePayload, session: Session, room_id: int, game: PokerG
         raise HTTPException(422, "Число игроков должно совпадать с размером состава")
     if not payload.is_archive and (payload.winner not in payload.participants or payload.second_place not in payload.participants):
         raise HTTPException(422, "Победитель и второе место должны быть среди участников")
+    if payload.date >= FIFTH_SEASON_START:
+        if payload.players_count < MIN_RANKED_PLAYERS:
+            raise HTTPException(422, f"Для игры нужно минимум {MIN_RANKED_PLAYERS} игрока")
+        if not payload.is_archive and not payload.third_place:
+            raise HTTPException(422, "Укажите третье место")
+    elif payload.third_place:
+        raise HTTPException(422, "Третье место учитывается начиная с пятого сезона")
+    if payload.third_place:
+        if payload.third_place in (payload.winner, payload.second_place):
+            raise HTTPException(422, "Первые три места должны занимать разные игроки")
+        if payload.players_count < 3 or (not payload.is_archive and payload.third_place not in payload.participants):
+            raise HTTPException(422, "Третье место должно быть среди участников")
     legacy_total_only = (
         game is not None and not game.is_archive and game.rebuys == payload.rebuys
         and not game.player_rebuys and not payload.player_rebuys
@@ -441,6 +492,7 @@ def save_game(payload: GamePayload, session: Session, room_id: int, game: PokerG
     game = game or PokerGame(room_id=room_id)
     game.date, game.city, game.players_count = payload.date, city.name, payload.players_count
     game.winner, game.second_place = payload.winner, payload.second_place
+    game.third_place = payload.third_place
     game.rebuys, game.buyin, game.big_blind = payload.rebuys, payload.buyin, payload.big_blind
     game.was_hookah = payload.was_hookah
     game.beer_liters = payload.beer_liters
@@ -540,6 +592,8 @@ def bootstrap(access: tuple[Room, RoomMember] = Depends(room_access), session: S
                 "previous": {"date_from": "" if previous_start == FIRST_SEASON_START else previous_start.isoformat(),
                              "date_to": season_end_for(previous_start).isoformat()},
             },
+            "annual_season_start": FIFTH_SEASON_START.isoformat(),
+            "minimum_ranked_players": MIN_RANKED_PLAYERS,
             "cities": sorted({row[0] for row in session.query(PokerGame.city).filter_by(room_id=room_id).all()} | {row[0] for row in session.query(City.name).filter_by(room_id=room_id).all()}),
             "summary": {"games": total_games, "bank": round(total_bank, 2), "leaders": [{"name": name, "wins": wins} for name, wins in leaders]}}
 
@@ -671,6 +725,7 @@ def compare_players(
         wins = sum(game.winner == player.name for game in games)
         seconds = sum(game.second_place == player.name for game in games)
         comparison.append({"name": player.name, "wins": wins, "top2": wins + seconds,
+                           "thirds": sum(game.third_place == player.name for game in games),
                            "rebuys": sum(counts[player.id] for counts in tracked) if tracked else None})
     return {"games": len(games), "tracked_games": len(tracked),
             "players": comparison, "recent_games": [game_dict(game) for game in games[:8]]}
@@ -702,7 +757,8 @@ def stats_overview(date_from: date | None = None, date_to: date | None = None, a
         if current is None or order > winning_payout_order(current):
             largest_wins[game.winner] = game
     return {"period": {"date_from": date_from.isoformat() if date_from else None, "date_to": date_to.isoformat() if date_to else None},
-            "summary": game_averages(games), "cities": sorted(cities, key=lambda item: (-item["games"], item["name"])),
+            "summary": {**game_averages(games), "thirds": sum(bool(game.third_place) for game in games)},
+            "cities": sorted(cities, key=lambda item: (-item["games"], item["name"])),
             "months": months, "rebuy_rankings": rebuy_rankings(games), "records": {"biggest_game": game_dict(biggest) if biggest else None,
             "largest_wins": [{"name": name, "game": game_dict(game)} for name, game in sorted(largest_wins.items(), key=lambda item: (-winning_payout_order(item[1])[0], item[0]))]}}
 
@@ -719,11 +775,11 @@ def seasons(access: tuple[Room, RoomMember] = Depends(room_access), session: Ses
     summaries = []
     for start in sorted(starts, reverse=True):
         data = season_data(session, start, room_id)
-        podium = data["leaderboard"][:2] if data["is_current"] else [player for player in data["leaderboard"] if player["eligible"]][:2]
+        podium = [player for player in data["leaderboard"] if player["eligible"]][:2] if data["is_current"] or data["is_finished"] else []
         item = metadata.get(start)
-        summaries.append({"start": data["start"], "end": data["end"], "label": data["label"], "title": item.title if item else None,
+        summaries.append({"start": data["start"], "end": data["end"], "number": season_number(start), "label": data["label"], "title": item.title if item else None,
                           "image_url": f"/api/seasons/{start.isoformat()}/image" if item and item.image_data else None, "summary": data["summary"],
-                          "is_current": data["is_current"], "winner": podium[0] if podium else None,
+                          "is_current": data["is_current"], "is_finished": data["is_finished"], "winner": podium[0] if podium else None,
                           "second_place": podium[1] if len(podium) > 1 else None})
     return summaries
 
@@ -732,7 +788,7 @@ def seasons(access: tuple[Room, RoomMember] = Depends(room_access), session: Ses
 def season(start: date | None = None, access: tuple[Room, RoomMember] = Depends(room_access), session: Session = Depends(db_session)):
     start = start or season_start_for(date.today())
     if start != season_start_for(start):
-        raise HTTPException(422, "Season must start on 1 December or 1 June")
+        raise HTTPException(422, "Укажите дату начала сезона")
     return season_data(session, start, access[0].id)
 
 
@@ -747,7 +803,7 @@ def season_image(start: date, access: tuple[Room, RoomMember] = Depends(room_acc
 @app.put("/api/seasons/{start}/metadata")
 def update_season_metadata(start: date, payload: SeasonMetadataPayload, access: tuple[Room, RoomMember] = Depends(room_access), session: Session = Depends(db_session)):
     if start != season_start_for(start):
-        raise HTTPException(422, "Season must start on 1 December, 1 June, or 1 January 2025")
+        raise HTTPException(422, "Укажите дату начала сезона")
     room_id = access[0].id
     metadata = session.get(SeasonMetadata, {"room_id": room_id, "start": start}) or SeasonMetadata(room_id=room_id, start=start)
     metadata.title = payload.title

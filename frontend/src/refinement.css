@@ -72,6 +72,7 @@ small, .game-meta { color: var(--muted); }
 .game-details strong svg { flex: none; color: var(--gold); align-self: center; }
 .game-meta { display: block; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
 .game-details .game-meta { margin-top: 4px; }
+.game-meta .game-hookah { vertical-align: -.15em; }
 .game-result { display: grid; gap: 5px; justify-items: end; white-space: nowrap; font-size: 14px; }
 .game-result .players { font-size: 12px; }
 .new-game-badge, .game-details .archive-badge { margin: 5px 0 0; display: inline-block; background: #30262a; color: #ffc2bc; letter-spacing: normal; text-transform: none; }

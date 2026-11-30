@@ -65,6 +65,7 @@ class PokerGame(Base):
     players_count = Column(Integer)
     winner = Column(String)
     second_place = Column(String)
+    third_place = Column(String, nullable=True)
     rebuys = Column(Integer)
     bank = Column(Float)
     buyin = Column(Float)
@@ -142,6 +143,12 @@ def init_db():
                 # Historical rows must not look new. Their played-on date is a
                 # sensible, deterministic creation fallback for this migration.
                 connection.execute(text("UPDATE poker_games SET created_at = date || ' 00:00:00' WHERE created_at IS NULL"))
+        if 'third_place' not in columns:
+            with engine.begin() as connection:
+                # The API and bot can start together against the same SQLite file.
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+                if 'third_place' not in {column['name'] for column in inspect(connection).get_columns('poker_games')}:
+                    connection.execute(text('ALTER TABLE poker_games ADD COLUMN third_place VARCHAR'))
     return engine
 
 def get_session(engine):

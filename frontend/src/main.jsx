@@ -179,7 +179,8 @@ function RoomScreen({room, onSwitch, initialCode, onDismissCode}) {
   function openNewGame() {
     const date = new Date();
     const localDate = [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
-    setForm({date: localDate, city: data.cities[0] || '', players_count: 2, winner: '', second_place: '', participants: [], rebuys: 0, buyin: 350, big_blind: 10, was_hookah: false, beer_liters: 0, description: '', is_archive: false});
+    const minPlayers = localDate >= data.annual_season_start ? data.minimum_ranked_players : 2;
+    setForm({date: localDate, city: data.cities[0] || '', players_count: minPlayers, winner: '', second_place: '', third_place: '', participants: [], rebuys: 0, buyin: 350, big_blind: 10, was_hookah: false, beer_liters: 0, description: '', is_archive: false});
   }
   async function submit(payload) {
     await api(form.id ? `/games/${form.id}` : '/games', {roomId: room.id, method: form.id ? 'PUT' : 'POST', body: JSON.stringify(payload)});
@@ -217,10 +218,12 @@ function RoomScreen({room, onSwitch, initialCode, onDismissCode}) {
       {tab === 'home' && <Home data={data} onAdd={openNewGame} onAddPlayer={() => setPlayerForm(true)} onGames={() => setTab('games')} onGame={setDetail}/>}
       {tab === 'games' && <GameHistory version={historyVersion} roomId={room.id} options={historyOptions} setOptions={setHistoryOptions} cities={data.cities} players={data.players} onAdd={openNewGame} onEdit={setDetail}/>}
       {tab === 'season' && <RoomSeasons roomId={room.id}/>}
-      {tab === 'stats' && <Stats players={data.players} roomId={room.id} seasonPeriods={data.season_periods} onGame={setDetail} revision={historyVersion}/>}
+      {tab === 'stats' && <Stats players={data.players} roomId={room.id} seasonPeriods={data.season_periods}
+        annualSeasonStart={data.annual_season_start} onGame={setDetail} revision={historyVersion}/>}
     </div>
     {detail && !form && <GameDetails id={detail} roomId={room.id} onClose={() => setDetail(null)} onEdit={setForm}/>}
-    {form && <GameForm game={form} players={data.players} cities={data.cities} onClose={() => setForm(null)} onSubmit={submit} onDelete={removeGame}/>}
+    {form && <GameForm game={form} players={data.players} cities={data.cities} annualSeasonStart={data.annual_season_start}
+      rankedMinPlayers={data.minimum_ranked_players} onClose={() => setForm(null)} onSubmit={submit} onDelete={removeGame}/>}
     {playerForm && <PlayerForm roomId={room.id} onClose={() => setPlayerForm(false)} onCreated={() => { setPlayerForm(false); changed('Игрок добавлен'); }}/>}
     {notice && <div className="notice" role="status">{notice}</div>}
     <nav aria-label="Разделы">{tabs.map(([key, Icon, label]) => <button className={tab === key ? 'active' : ''} aria-current={tab === key ? 'page' : undefined} onClick={() => { setTab(key); window.scrollTo(0, 0); }} key={key}><Icon size={20}/>{label}</button>)}</nav>
@@ -244,16 +247,17 @@ function GameDetails({id, roomId, onClose, onEdit}) {
   return <div className="modal" role="dialog" aria-modal="true" aria-label="Детали игры"><section className="dialog-content">
     <div className="form-head"><h2>{game?.city || 'Детали игры'}</h2><button aria-label="Закрыть" onClick={onClose}>×</button></div>
     {game ? <>
-      <p className="game-meta">{gameDate(game.date)}{game.is_archive ? ' · Архив' : ''}</p>
+      <p className="game-meta">{gameDate(game.date)}{game.is_archive && <> <span className="archive-badge">Архив</span></>}</p>
       <p className="bank">Банк <b>{formatMoney(game.bank)}</b></p>
       <dl className="game-facts">
         <dt>Победитель</dt><dd>{game.winner}</dd><dt>Выплата за 1-е место</dt><dd>{formatPayout(game.winner_payout)}</dd>
         <dt>Второе место</dt><dd>{game.second_place}</dd><dt>Выплата за 2-е место</dt><dd>{formatPayout(game.second_place_payout)}</dd>
+        {game.third_place && <><dt>Третье место</dt><dd>{game.third_place}</dd></>}
         <dt>Игроков</dt><dd>{game.players_count}</dd><dt>Бай-ин</dt><dd>{formatMoney(game.buyin)}</dd>
         <dt>Ребаев</dt><dd>{game.rebuys}</dd><dt>Количество бобиков</dt><dd>{game.big_blind}</dd>
         <dt>Кальян</dt><dd>{game.was_hookah ? 'Да' : 'Нет'}</dd><dt>Пива, л</dt><dd>{game.beer_liters ?? 0}</dd>
       </dl>
-      {!!game.participants?.length && <p className="game-meta">{game.participants.map(name => game.player_rebuys?.[name] ? `${name} (+${game.player_rebuys[name]})` : name).join(' · ')}</p>}
+      {!!game.participants?.length && <p className="game-meta">{game.participants.map(name => game.player_rebuys?.[name] ? `${name} (+${game.player_rebuys[name]})` : name).join(', ')}</p>}
       {game.description && <p className="game-description">{game.description}</p>}
       <button className="primary submit" onClick={() => onEdit(game)}><Pencil size={17}/>Редактировать</button>
     </> : <RequestStatus request={request}/>}
@@ -274,7 +278,7 @@ function Games({search, setSearch, filters, setFilters, cities, players, onAdd, 
   const update = (key, value) => setFilters({...filters, [key]: value});
   const clear = () => setFilters({city: '', winner: '', participant: '', date_from: '', date_to: ''});
   const activeFilters = Object.values(filters).filter(Boolean).length;
-  return <><section className="section-title"><h2>История игр</h2><button className="round" onClick={onAdd} aria-label="Добавить игру"><Plus/></button></section><label className="search"><Search size={18}/><input aria-label="Поиск игр" value={search} onChange={e => setSearch(e.target.value)} placeholder="Город, дата или победитель"/></label><button className={`filter-toggle ${filtersOpen || activeFilters ? 'selected' : ''}`} onClick={() => setFiltersOpen(!filtersOpen)}><SlidersHorizontal size={17}/>Фильтры{activeFilters ? ` · ${activeFilters}` : ''}<ChevronDown size={16}/></button>{filtersOpen && <section className="filters"><label>Город<select aria-label="Город" value={filters.city} onChange={e => update('city', e.target.value)}><option value="">Все города</option>{cities.map(city => <option key={city} value={city}>{city}</option>)}</select></label><label>Победитель<select aria-label="Победитель" value={filters.winner} onChange={e => update('winner', e.target.value)}><option value="">Все победители</option>{players.map(player => <option key={player} value={player}>{player}</option>)}</select></label><label>Участник<select aria-label="Участник" value={filters.participant} onChange={e => update('participant', e.target.value)}><option value="">Любой участник</option>{players.map(player => <option key={player} value={player}>{player}</option>)}</select></label><label>С даты<input type="date" value={filters.date_from} onChange={e => update('date_from', e.target.value)}/></label><label>По дату<input type="date" value={filters.date_to} onChange={e => update('date_to', e.target.value)}/></label><button className="clear-filters" onClick={clear}><X size={15}/>Сбросить</button></section>}{children}</> }
+  return <><section className="section-title"><h2>История игр</h2><button className="round" onClick={onAdd} aria-label="Добавить игру"><Plus/></button></section><label className="search"><Search size={18}/><input aria-label="Поиск игр" value={search} onChange={e => setSearch(e.target.value)} placeholder="Город, дата или победитель"/></label><button className={`filter-toggle ${filtersOpen || activeFilters ? 'selected' : ''}`} onClick={() => setFiltersOpen(!filtersOpen)}><SlidersHorizontal size={17}/>Фильтры{activeFilters ? ` (${activeFilters})` : ''}<ChevronDown size={16}/></button>{filtersOpen && <section className="filters"><label>Город<select aria-label="Город" value={filters.city} onChange={e => update('city', e.target.value)}><option value="">Все города</option>{cities.map(city => <option key={city} value={city}>{city}</option>)}</select></label><label>Победитель<select aria-label="Победитель" value={filters.winner} onChange={e => update('winner', e.target.value)}><option value="">Все победители</option>{players.map(player => <option key={player} value={player}>{player}</option>)}</select></label><label>Участник<select aria-label="Участник" value={filters.participant} onChange={e => update('participant', e.target.value)}><option value="">Любой участник</option>{players.map(player => <option key={player} value={player}>{player}</option>)}</select></label><label>С даты<input type="date" value={filters.date_from} onChange={e => update('date_from', e.target.value)}/></label><label>По дату<input type="date" value={filters.date_to} onChange={e => update('date_to', e.target.value)}/></label><button className="clear-filters" onClick={clear}><X size={15}/>Сбросить</button></section>}{children}</> }
 function isFreshGame(game) {
   if (!game.created_at) return false;
   const timestamp = /Z$|[+-]\d{2}:\d{2}$/.test(game.created_at) ? game.created_at : game.created_at + 'Z';
@@ -285,7 +289,7 @@ function GameCards({games, onEdit}) {
   return <section className="cards">{games.length ? games.map(game =>
     <button className="game" key={game.id} onClick={() => onEdit(game.id)}>
       <span className="game-details"><strong><Crown size={15}/>{game.winner}</strong>
-        <span className="game-meta">{game.city} · {gameDate(game.date)}{game.was_hookah && ' · 💨'}</span>
+        <span className="game-meta">{game.city}, {gameDate(game.date)}{game.was_hookah && <> <Cloud className="game-hookah" size={13} role="img" aria-label="Кальян"/></>}</span>
         {game.is_archive ? <span className="archive-badge">Архив</span> : isFreshGame(game) && <span className="new-game-badge">Новая</span>}
       </span>
       <span className="game-result"><b>{formatMoney(game.bank)}</b><span className="players"><Users size={14}/>{game.players_count}</span></span>
@@ -356,12 +360,12 @@ function RebuyPodium({ranking, onPlayer, average, setAverage}) {
 
 function StatGameLink({game, onGame, label, value}) {
   return <button className="stat-game-link" onClick={() => onGame(game.id)}>
-    <span><strong>{label || game.city}</strong><small>{label ? `${game.city} · ` : ''}{gameDate(game.date)}</small></span>
+    <span><strong>{label || game.city}</strong><small>{label ? `${game.city}, ` : ''}{gameDate(game.date)}</small></span>
     <b>{value}</b><ChevronDown size={15} aria-hidden="true"/>
   </button>;
 }
 
-function PlayerProfile({stats, onGame}) {
+function PlayerProfile({stats, showThirds, onGame}) {
   const rebuys = stats.personal_rebuys;
   return <section className="profile">
     <h2>{stats.name}</h2>
@@ -388,6 +392,7 @@ function PlayerProfile({stats, onGame}) {
     <section className="player-facts">
       <span>Выплаты за 1-е место <b>{formatPayout(stats.bank_won)}</b></span>
       <span>Выплаты за 2-е место <b>{formatPayout(stats.second_place_payout)}</b></span>
+      {showThirds && <span>Третьих мест <b>{stats.thirds}</b></span>}
       <span>Лучшая серия <b>{stats.best_win_streak}</b></span>
       <span>Текущая серия <b>{stats.current_win_streak}</b></span>
     </section>
@@ -401,7 +406,7 @@ function PlayerProfile({stats, onGame}) {
   </section>;
 }
 
-function PlayerComparison({players, roomId, query, invalidPeriod, onGame, revision}) {
+function PlayerComparison({players, roomId, query, invalidPeriod, showThirds, onGame, revision}) {
   const [first, setFirst] = useState('');
   const [second, setSecond] = useState('');
   const params = new URLSearchParams(query);
@@ -411,7 +416,7 @@ function PlayerComparison({players, roomId, query, invalidPeriod, onGame, revisi
   const request = useRequest(path, roomId, 0, revision);
   const data = request.data;
   if (players.length < 2) return <p className="empty">Для сравнения нужно два игрока в комнате.</p>;
-  const columns = [['wins', 'Победы'], ['top2', 'Топ‑2'], ['rebuys', 'Ребаи']];
+  const columns = [['wins', 'Победы'], ['top2', 'Топ‑2'], ...(showThirds ? [['thirds', 'Третьих мест']] : []), ['rebuys', 'Ребаи']];
   return <>
     <section className="compare-fields">
       {[['Первый игрок', first, setFirst, second], ['Второй игрок', second, setSecond, first]].map(([label, name, choose, other]) =>
@@ -454,7 +459,7 @@ function MonthlyBankTrend({months}) {
     y: 100 - item.bank / ceiling * 100,
   }));
   return <section className="monthly-trend" aria-label="Банк по месяцам">
-    <p className="trend-peak">Пик: <b>{formatPayout(peak.bank)}</b> · {monthLabel(peak.month)}</p>
+    <p className="trend-peak">Пиковый банк: <b>{formatPayout(peak.bank)}</b> ({monthLabel(peak.month)})</p>
     <div className="trend-chart">
       <ul className="trend-scale" aria-label="Шкала банка">{Array.from({length: intervalCount + 1}, (_, index) =>
         <li key={index}>{formatPayout(ceiling - step * index)}</li>)}</ul>
@@ -472,11 +477,11 @@ function MonthlyBankTrend({months}) {
     <p className="game-meta trend-period">{monthLabel(months[0].month)}{distance > 0 && ` — ${monthLabel(months.at(-1).month)}`}</p>
     <details><summary>Показать помесячные цифры</summary><section>{months.map(item =>
       <article key={item.month}><span>{monthLabel(item.month)}</span><b>{formatPayout(item.bank)}</b>
-        <small>{item.games} игр · {item.avg_players} игроков</small></article>)}</section></details>
+        <small>Игр: {item.games}, игроков в среднем: {item.avg_players}</small></article>)}</section></details>
   </section>;
 }
 
-function Stats({players, roomId, seasonPeriods, onGame, revision}) {
+function Stats({players, roomId, seasonPeriods, annualSeasonStart, onGame, revision}) {
   const [period, setPeriod] = useState({date_from: '', date_to: ''});
   const [view, setView] = useState('overview');
   const [selected, setSelected] = useState('');
@@ -489,6 +494,7 @@ function Stats({players, roomId, seasonPeriods, onGame, revision}) {
     return params.toString();
   }, [period]);
   const invalidPeriod = period.date_from && period.date_to && period.date_from > period.date_to;
+  const showThirds = !period.date_to || period.date_to >= annualSeasonStart;
   const overviewRequest = useRequest(view === 'overview' && !invalidPeriod ? `/stats?${query}` : null, roomId, 0, revision);
   const playerRequest = useRequest(view === 'players' && selected && !invalidPeriod ? `/players/${encodeURIComponent(selected)}?${query}` : null, roomId, 0, revision);
   const overview = overviewRequest.data;
@@ -500,7 +506,7 @@ function Stats({players, roomId, seasonPeriods, onGame, revision}) {
     <section className="section-title stats-heading"><h2>Статистика</h2></section>
     <div className="segments stats-tabs" aria-label="Тип статистики">{[['overview', 'Общая'], ['players', 'По игрокам'], ['compare', 'Сравнение']].map(([key, label]) => <button key={key} aria-pressed={view === key} onClick={() => setView(key)}>{label}</button>)}</div>
     <details className="period-picker stats-period" ref={periodPicker}>
-      <summary>{[period.date_from, period.date_to].filter(Boolean).map(gameDate).join(' — ') || 'Период · За всё время'}</summary>
+      <summary>{[period.date_from, period.date_to].filter(Boolean).map(gameDate).join(' — ') || 'За всё время'}</summary>
       <div className="period-shortcuts">{[
         ['За всё время', {date_from: '', date_to: ''}],
         ['Текущий сезон', seasonPeriods?.current],
@@ -516,10 +522,10 @@ function Stats({players, roomId, seasonPeriods, onGame, revision}) {
     {!invalidPeriod && view === 'overview' && !overview && <RequestStatus request={overviewRequest}/>}
     {overview && <>
       {overview.rebuy_rankings && <RebuyPodium ranking={overview.rebuy_rankings} onPlayer={selectPlayer} average={average} setAverage={setAverage}/>}
-      <section className="metrics stats-metrics horizontal-metrics"><Metric icon={<Gamepad2/>} label="Игр" value={overview.summary.games}/><Metric icon={<Trophy/>} label="Общий банк" value={overview.summary.bank} format={formatCompactCardBank}/><Metric icon={<Users/>} label="Среднее игроков" value={overview.summary.avg_players}/><Metric icon={<Plus/>} label="Среднее ребаев" value={overview.summary.avg_rebuys}/></section><div className="stats-extras"><span className="quiet-stat"><Cloud size={14}/>Дымных сессий: {overview.summary.hookah_sessions}</span><span className="quiet-stat">Пива выпито: {overview.summary.beer_liters} л</span></div>
-      {overview.records.biggest_game ? <article className="record"><span>Рекордный банк</span><strong>{formatMoney(overview.records.biggest_game.bank)}</strong><small>{new Date(`${overview.records.biggest_game.date}T00:00:00`).toLocaleDateString('ru-RU')} · {overview.records.biggest_game.city} · победил {overview.records.biggest_game.winner}</small></article> : <p className="empty">За этот период пока нет игр</p>}
+      <section className="metrics stats-metrics horizontal-metrics"><Metric icon={<Gamepad2/>} label="Игр" value={overview.summary.games}/><Metric icon={<Trophy/>} label="Общий банк" value={overview.summary.bank} format={formatCompactCardBank}/><Metric icon={<Users/>} label="Среднее игроков" value={overview.summary.avg_players}/><Metric icon={<Plus/>} label="Среднее ребаев" value={overview.summary.avg_rebuys}/></section><div className="stats-extras"><span className="quiet-stat"><Cloud size={14}/>Дымных сессий: {overview.summary.hookah_sessions}</span><span className="quiet-stat">Пива выпито: {overview.summary.beer_liters} л</span>{showThirds && <span className="quiet-stat">Третьих мест записано: {overview.summary.thirds}</span>}</div>
+      {overview.records.biggest_game ? <article className="record"><span>Рекордный банк</span><strong>{formatMoney(overview.records.biggest_game.bank)}</strong><small>{new Date(`${overview.records.biggest_game.date}T00:00:00`).toLocaleDateString('ru-RU')}, {overview.records.biggest_game.city}. Победил {overview.records.biggest_game.winner}</small></article> : <p className="empty">За этот период пока нет игр</p>}
       <section className="section-title"><h3>Города</h3></section>
-      <section className="city-list">{overview.cities.map(city => <article key={city.name}><div><strong>{city.name}</strong><small>{city.games} игр · средний банк {formatMoney(city.avg_bank)}</small></div><span><b>{city.leader.name}</b><small>{city.leader.wins} побед</small></span></article>)}</section>
+      <section className="city-list">{overview.cities.map(city => <article key={city.name}><div><strong>{city.name}</strong><small>Игр: {city.games}, средний банк: {formatMoney(city.avg_bank)}</small></div><span><b>{city.leader.name}</b><small>{city.leader.wins} побед</small></span></article>)}</section>
       <section className="section-title stats-subheading"><h3>Динамика по месяцам</h3></section>
       {overview.months.length ? <MonthlyBankTrend months={overview.months}/> : <p className="empty">За этот период пока нет игр</p>}
     </>}
@@ -528,15 +534,15 @@ function Stats({players, roomId, seasonPeriods, onGame, revision}) {
     {!players.length && <p className="empty">В комнате пока нет игроков</p>}
     {selected && !stats && !invalidPeriod && <RequestStatus request={playerRequest}/>}
     <section className="chips">{players.map(name => <button onClick={() => setSelected(name)} className={selected === name ? 'selected' : ''} key={name}>{name}</button>)}</section>
-    {stats && <PlayerProfile stats={stats} onGame={onGame}/>}
+    {stats && <PlayerProfile stats={stats} showThirds={showThirds} onGame={onGame}/>}
     </>}
     <div hidden={view !== 'compare'}><PlayerComparison players={players} roomId={roomId} query={query}
-      invalidPeriod={invalidPeriod || view !== 'compare'} onGame={onGame} revision={revision}/></div>
+      invalidPeriod={invalidPeriod || view !== 'compare'} showThirds={showThirds} onGame={onGame} revision={revision}/></div>
   </>;
 }
 
 function SeasonComparison({data}) { const current = data.current, previous = data.previous; const winDelta = current.win_rate - previous.win_rate; const gamesDelta = current.games - previous.games; const sign = number => number > 0 ? '+' : ''; return <section className="comparison"><h3>Сравнение с прошлым сезоном</h3><p>Текущий: {new Date(`${data.start}T00:00:00`).toLocaleDateString('ru-RU')} — {new Date(`${data.end}T00:00:00`).toLocaleDateString('ru-RU')}</p><div><span>Игр <b>{current.games}</b><small>{sign(gamesDelta)}{gamesDelta} к прошлому</small></span><span>Винрейт <b>{current.win_rate}%</b><small>{sign(winDelta)}{winDelta.toFixed(1)} п.п.</small></span><span>Топ‑2 <b>{current.top2_rate}%</b><small>было {previous.top2_rate}%</small></span></div></section> }
-function GameForm({game, players, cities, onClose, onSubmit, onDelete}) {
+function GameForm({game, players, cities, annualSeasonStart, rankedMinPlayers, onClose, onSubmit, onDelete}) {
   const [value, setValue] = useState(game);
   const [newPlayer, setNewPlayer] = useState('');
   const [saving, setSaving] = useState(false);
@@ -550,6 +556,8 @@ function GameForm({game, players, cities, onClose, onSubmit, onDelete}) {
   const legacyRebuys = game.id && !game.is_archive && !value.is_archive
     && game.rebuys === totalRebuys && totalRebuys > 0 && !Object.keys(game.player_rebuys || {}).length && !allocated;
   const playerCount = value.is_archive ? Number(value.players_count) : participants.length;
+  const annual = value.date >= annualSeasonStart;
+  const minPlayers = annual ? rankedMinPlayers : 2;
   const bank = (playerCount + totalRebuys) * Number(value.buyin || 0);
   function set(key, next) { setValue(current => ({...current, [key]: next})); }
   function close() {
@@ -560,6 +568,7 @@ function GameForm({game, players, cities, onClose, onSubmit, onDelete}) {
     setValue(current => ({...current, participants: next,
       winner: next.includes(current.winner) ? current.winner : '',
       second_place: next.includes(current.second_place) ? current.second_place : '',
+      third_place: next.includes(current.third_place) ? current.third_place : '',
       player_rebuys: Object.fromEntries(Object.entries(rebuys).filter(([name]) => next.includes(name))),
     }));
   }
@@ -567,7 +576,7 @@ function GameForm({game, players, cities, onClose, onSubmit, onDelete}) {
     const name = newPlayer.trim();
     if (!name) return;
     const existing = pool.find(player => player.toLocaleLowerCase('ru-RU') === name.toLocaleLowerCase('ru-RU'));
-    if (!participants.includes(existing || name) && participants.length < 30) updateParticipants([...participants, existing || name]);
+    if (!participants.includes(existing || name)) updateParticipants([...participants, existing || name]);
     setNewPlayer('');
   }
   async function run(action) {
@@ -580,20 +589,24 @@ function GameForm({game, players, cities, onClose, onSubmit, onDelete}) {
   }
   function save(event) {
     event.preventDefault();
-    if (playerCount < 2) return setError('Выберите минимум двух участников.');
-    if (value.winner.trim() === value.second_place.trim()) return setError('Победитель и второе место должны быть разными.');
+    if (playerCount < minPlayers) return setError(`Для игры нужно минимум ${minPlayers} игрока.`);
+    const winner = value.winner.trim();
+    const secondPlace = value.second_place.trim();
+    const thirdPlace = annual ? value.third_place?.trim() || null : null;
+    if (winner === secondPlace || thirdPlace === winner || thirdPlace === secondPlace) return setError('Призовые места должны занимать разные игроки.');
     if (!value.is_archive && !legacyRebuys && allocated !== totalRebuys) return setError('Распределите все ребаи между участниками.');
-    run(() => onSubmit({...value, city: value.city.trim(), winner: value.winner.trim(), second_place: value.second_place.trim(),
+    run(() => onSubmit({...value, city: value.city.trim(), winner, second_place: secondPlace, third_place: thirdPlace,
       players_count: playerCount, participants: value.is_archive ? [] : participants,
       player_rebuys: value.is_archive ? {} : rebuys, rebuys: totalRebuys,
       buyin: Number(value.buyin), big_blind: Number(value.big_blind), beer_liters: Number(value.beer_liters || 0),
     }));
   }
   const numberField = (label, key, min, max, step = 1) => <label>{label}<input type="number" min={min} max={max} step={step} value={value[key] ?? 0} onChange={event => set(key, event.target.value)} required/></label>;
-  const place = (label, key, other) => <label>{label}{value.is_archive
-    ? <input value={value[key]} maxLength={120} onChange={event => set(key, event.target.value)} required/>
-    : <select aria-label={label} value={value[key]} onChange={event => set(key, event.target.value)} required><option value="">Выберите</option>
-      {participants.map(name => <option key={name} disabled={name === value[other]}>{name}</option>)}</select>}</label>;
+  const place = (label, key, required = true) => <label>{label}{value.is_archive
+    ? <input value={value[key] || ''} maxLength={120} onChange={event => set(key, event.target.value)} required={required}/>
+    : <select aria-label={label} value={value[key] || ''} onChange={event => set(key, event.target.value)} required={required}><option value="">Выберите</option>
+      {participants.map(name => <option key={name} disabled={['winner', 'second_place', ...(annual ? ['third_place'] : [])]
+        .some(other => other !== key && value[other] === name)}>{name}</option>)}</select>}</label>;
   return <div className="modal" role="dialog" aria-modal="true" aria-label={game.id ? 'Редактировать игру' : 'Новая игра'}>
     <form className="game-form" onSubmit={save}>
       <div className="form-head"><h2>{game.id ? 'Редактировать игру' : 'Новая игра'}</h2><button type="button" aria-label="Закрыть" onClick={close}>×</button></div>
@@ -606,23 +619,25 @@ function GameForm({game, players, cities, onClose, onSubmit, onDelete}) {
         <label className="archive-choice"><input type="checkbox" checked={value.is_archive} onChange={event => set('is_archive', event.target.checked)}/> Архивная игра: состав неизвестен</label>
         {value.is_archive ? <>
           <p className="game-meta">Архив будет виден в истории и сводке сезона. Личная и общая статистика его не учитывают.</p>
-          <div className="fields">{numberField('Игроков', 'players_count', 2, 30)}</div>
+          <div className="fields">{numberField('Игроков', 'players_count', minPlayers)}</div>
         </> : <section className="form-section">
           <h3>Участники <span>{participants.length}</span></h3>
           {!!pool.length && <div className="chips">{pool.map(name => <button type="button" key={name} aria-pressed={participants.includes(name)}
-            className={participants.includes(name) ? 'selected' : ''} disabled={participants.length >= 30 && !participants.includes(name)}
+            className={participants.includes(name) ? 'selected' : ''}
             onClick={() => updateParticipants(participants.includes(name) ? participants.filter(player => player !== name) : [...participants, name])}>{name}</button>)}</div>}
           <div className="inline-player"><label>Новый участник<input value={newPlayer} maxLength={120} onChange={event => setNewPlayer(event.target.value)}
             onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); addPlayer(); } }} placeholder="Имя игрока"/></label>
-            <button type="button" aria-label="Добавить участника" disabled={!newPlayer.trim() || participants.length >= 30} onClick={addPlayer}><Plus size={19}/></button>
+            <button type="button" aria-label="Добавить участника" disabled={!newPlayer.trim()} onClick={addPlayer}><Plus size={19}/></button>
           </div>
         </section>}
-        <div className="fields">{place('Победитель', 'winner', 'second_place')}{place('Второе место', 'second_place', 'winner')}</div>
+        <div className="fields">{place('Победитель', 'winner')}{place('Второе место', 'second_place')}
+          {annual && place('Третье место', 'third_place', !value.is_archive)}
+        </div>
         <section className="form-section">
           <h3>Банк и ребаи</h3>
           <div className="fields">{numberField('Бай-ин, ₽', 'buyin', 0.01, undefined, 'any')}{numberField('Ребаев', 'rebuys', 0, 100)}</div>
           {!value.is_archive && (totalRebuys > 0 || allocated > 0) && <details className="form-extra">
-            <summary>Распределить ребаи · {allocated} из {totalRebuys}</summary>
+            <summary>Распределить ребаи ({allocated} из {totalRebuys})</summary>
             {legacyRebuys && <p className="game-meta">В старой записи есть только общее количество. Распределение можно оставить пустым.</p>}
             <div className="rebuy-allocation__list">{participants.map(name => <div key={name}><span>{name}</span><section>
               <button type="button" aria-label={`Уменьшить ребаи: ${name}`} disabled={!rebuys[name]} onClick={() => set('player_rebuys', {...rebuys, [name]: (rebuys[name] || 0) - 1})}>−</button>
@@ -649,8 +664,40 @@ function GameForm({game, players, cities, onClose, onSubmit, onDelete}) {
 }
 
 function roman(number) { const values = [[10,'X'],[9,'IX'],[5,'V'],[4,'IV'],[1,'I']]; let result = ''; for (const [value, symbol] of values) { while (number >= value) { result += symbol; number -= value; } } return result; }
-function ArchiveResults({season}) { if (!season?.archive_games) return null; return <section className="archive-results"><h3>Архивные результаты</h3><p>{season.archive_games} игр без подтверждённого состава. Это не рейтинг и не влияет на статистику игроков.</p><section>{season.archive_results.map(item => <article key={item.name}><strong>{item.name}<small>Топ‑2: {item.top2} · выплаты: {formatPayout(item.bank_won + item.second_place_payout)}{item.unknown_payouts > 0 && ` · без данных: ${item.unknown_payouts}`}</small></strong><span>🥇 {item.wins} · 🥈 {item.seconds}</span></article>)}</section></section>; }
-function SeasonLeaderboard({players}) {
+function PlacementCounts({wins, seconds, thirds}) {
+  const counts = thirds == null ? [wins, seconds] : [wins, seconds, thirds];
+  return <dl className="placement-counts" aria-label="Занятые места">
+    {counts.map((count, index) => <div key={index} data-finish={index + 1}>
+      <dt>{index + 1}-е<span className="placement-label-detail"> место</span></dt>
+      <dd>{count}</dd>
+    </div>)}
+  </dl>;
+}
+
+function ArchiveResults({season}) {
+  if (!season?.archive_games) return null;
+  return <section className="archive-results">
+    <h3>Архивные результаты</h3>
+    <p>{season.archive_games} игр без подтверждённого состава. Это не рейтинг и не влияет на статистику игроков.</p>
+    <section>{season.archive_results.map(item => <article key={item.name}>
+      <strong>{item.name}<small>Топ‑2: {item.top2}, выплаты: {formatPayout(item.bank_won + item.second_place_payout)}
+        {item.unknown_payouts > 0 && `, без данных: ${item.unknown_payouts}`}</small></strong>
+      <PlacementCounts wins={item.wins} seconds={item.seconds}/>
+    </article>)}</section>
+  </section>;
+}
+
+function SeasonFinishers({winner, secondPlace}) {
+  return <span className="season-podium">
+    {[winner, secondPlace].map((player, index) => <span className="season-finisher" key={index} data-finish={index + 1}>
+      <span className="season-finisher-label">{index + 1}-е место</span>
+      <strong>{player?.name ?? 'Не определено'}</strong>
+      {player && <small>Игр: {player.games}</small>}
+    </span>)}
+  </span>;
+}
+
+function SeasonLeaderboard({players, minimumGames, annual}) {
   const leaders = players.filter(player => player.eligible).slice(0, 3);
   const podium = leaders.length === 3 ? leaders : [];
   const onPodium = new Set(podium.map(player => player.name));
@@ -659,10 +706,10 @@ function SeasonLeaderboard({players}) {
     {podium.length > 0 && <ol className="competition-podium" aria-label="Три лидера сезона" role="list">{podium.map((player, index) =>
       <li key={player.name} data-place={index + 1}>
         <div className="podium-competitor">
-          {index === 0 && <Crown className="podium-crown" size={16} aria-hidden="true"/>}
           <strong className="podium-name">{player.name}</strong>
           <strong className="podium-score">{showAverage(player.points)}</strong>
-          <small className="podium-games">{player.games} игр · {player.wins} побед · 🥈 {player.seconds}</small>
+          <small className="podium-games">Игр: {player.games}</small>
+          <PlacementCounts wins={player.wins} seconds={player.seconds} thirds={annual ? player.thirds : undefined}/>
           <span className="podium-step" aria-label={`${index + 1} место`}>{index + 1}</span>
         </div>
       </li>
@@ -670,8 +717,15 @@ function SeasonLeaderboard({players}) {
     <section className="leaderboard">{players.map((player, index) => onPodium.has(player.name) ? null :
       <article key={player.name} className={player.eligible ? '' : 'leaderboard-ineligible'}>
         <b>{player.eligible ? index + 1 : '—'}</b>
-        <span>{player.name}{!player.eligible && <small className="ineligible-badge">Вне зачёта · нужно 5 игр</small>}
-          <small>{player.games} игр · {player.wins} побед · 🥈 {player.seconds}</small></span>
+        <div className="leaderboard-player">
+          <div className="leaderboard-player-name">
+            {player.name}{!player.eligible && <small className="ineligible-badge">Вне зачёта (нужно {minimumGames} игр)</small>}
+          </div>
+          <div className="leaderboard-player-stats">
+            <small className="leaderboard-games">Игр: {player.games}</small>
+            <PlacementCounts wins={player.wins} seconds={player.seconds} thirds={annual ? player.thirds : undefined}/>
+          </div>
+        </div>
         <strong>{showAverage(player.points)}</strong>
       </article>)}</section>
   </>;
@@ -714,19 +768,29 @@ function SeasonListV2Base({roomId, season, seasons, selectedStart, onSelect, det
     finally { setSaving(false); }
   };
   return <>
-    {isCurrentSeason && <section className="season-countdown" style={{'--season-progress': seasonProgress}}><p>ТЕКУЩИЙ СЕЗОН</p><strong>{daysLeft} {daysLeft % 10 === 1 && daysLeft % 100 !== 11 ? 'день' : daysLeft % 10 >= 2 && daysLeft % 10 <= 4 && (daysLeft % 100 < 10 || daysLeft % 100 >= 20) ? 'дня' : 'дней'} до конца</strong><div className="season-progress" role="progressbar" aria-label="Прогресс сезона" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(seasonProgress * 100)}><span/></div><small>{current.label} · прошло {Math.round(seasonProgress * 100)}%</small></section>}
+    {isCurrentSeason && <section className="season-countdown" style={{'--season-progress': seasonProgress}}><p>ТЕКУЩИЙ СЕЗОН</p><strong>{daysLeft} {daysLeft % 10 === 1 && daysLeft % 100 !== 11 ? 'день' : daysLeft % 10 >= 2 && daysLeft % 10 <= 4 && (daysLeft % 100 < 10 || daysLeft % 100 >= 20) ? 'дня' : 'дней'} до конца</strong><div className="season-progress" role="progressbar" aria-label="Прогресс сезона" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(seasonProgress * 100)}><span/></div><small>{current.label} (прошло {Math.round(seasonProgress * 100)}%)</small></section>}
     <section className="section-title"><h2>Сезоны</h2></section>
-    <section className="season-list">{seasons.map((item, index) => {
+    <section className="season-list">{seasons.map(item => {
       const isExpanded = selectedStart === item.start;
       return <article key={item.start} className={isExpanded ? 'expanded' : ''}>
-        <button className="season-summary" aria-expanded={isExpanded} onClick={() => onSelect(selectedStart === item.start ? '' : item.start)}><span>{roman(seasons.length - index)} · {item.title || 'Сезон'}</span><small>{item.label} · {item.summary.games} игр · {formatMoney(item.summary.bank)}</small>{!item.is_current && <em className="season-podium">{item.winner ? <span>🏆 <b>{item.winner.name}</b><small>победитель · {item.winner.games} игр</small></span> : <span>🏆 Победитель не определён</span>}{item.second_place ? <span>🥈 <b>{item.second_place.name}</b><small>преследователь · {item.second_place.games} игр</small></span> : <span>🥈 Преследователь не определён</span>}</em>}<b>{isExpanded ? 'Свернуть' : 'Подробнее'}</b></button>
+        <button className="season-summary" aria-expanded={isExpanded} onClick={() => onSelect(isExpanded ? '' : item.start)}>
+          <span>{roman(item.number)} {item.title || 'сезон'}</span>
+          <small className="season-summary-meta">
+            <span>{item.label}</span>{' '}
+            <span>Игр: {item.summary.games}</span>{' '}
+            <span>Банк: {formatMoney(item.summary.bank)}</span>
+          </small>
+          {item.is_finished && <SeasonFinishers winner={item.winner} secondPlace={item.second_place}/>}
+          <b>{isExpanded ? 'Свернуть' : 'Подробнее'}</b>
+        </button>
         {isExpanded && !selected && <RequestStatus request={detailRequest}/>}
         {isExpanded && selected && <section className="season-expanded">
           {selected.image_url && <button className="season-cover season-detail-cover" onClick={() => setPreview(selected.image_url)}><SecureImage roomId={roomId} path={selected.image_url} alt="Фото сезона"/></button>}
           <button className="season-edit-toggle" onClick={() => { setEditing(!editing); setError(''); }} aria-label="Настроить название и фото сезона" aria-expanded={editing}><Pencil size={16}/> Настроить сезон</button>
           {editing && <form className="season-editor" onSubmit={save}><input value={title} onChange={event => setTitle(event.target.value)} aria-label="Название сезона" placeholder="Название сезона" maxLength="120"/><label>Фото<input type="file" accept="image/png,image/jpeg,image/webp" onChange={chooseImage}/></label>{error && <p className="inline-error" role="alert">{error}</p>}<button className="primary" type="submit" disabled={saving}>Сохранить</button></form>}
           <div className="metrics season-metrics horizontal-metrics"><Metric icon={<Gamepad2/>} label="Игр" value={selected.summary.games} animated/><Metric icon={<Trophy/>} label="Общий банк" value={selected.summary.bank} format={formatCompactCardBank} animated/><Metric icon={<Users/>} label="В среднем игроков" value={selected.summary.avg_players}/><Metric icon={<Plus/>} label="В среднем ребаев" value={selected.summary.avg_rebuys}/></div>
-          {!selected.is_current && <p className="season-qualification">🏆 Победитель и 🥈 преследователь определяются среди игроков с минимум 5 играми.</p>}<SeasonLeaderboard players={selected.leaderboard}/>
+          {selected.minimum_games > 0 && <p className="season-qualification">Для итогового зачёта нужно сыграть минимум {selected.minimum_games} игр за сезон.</p>}
+          <SeasonLeaderboard players={selected.leaderboard} minimumGames={selected.minimum_games} annual={selected.annual}/>
           <ArchiveResults season={selected}/>
         </section>}
       </article>;
